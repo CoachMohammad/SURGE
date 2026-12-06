@@ -370,7 +370,17 @@
   <!-- N SETS -->
   <section class="panel" id="ns-panel">
     <h2 class="section-label">4. N Sets</h2>
-    <div class="hint">Pick a set, when to start, which meet to build toward and how many repeats you want to reach. SURGE recommends a starting N and builds the week-to-week increases. Down weeks hold N, taper weeks skip the set, and N never goes down.</div>
+    <div class="hint">Pick what the set is for and press Recommend Set, or write your own. SURGE fits the set to this athlete's event, level and weekly zone plan, recommends a starting N and builds the week-to-week schedule. Down weeks run 20% shorter, the first week back after a meet runs at 90%, and tapers keep a short version at the same pace (half, then a third, none in the meet week).</div>
+    <div class="row">
+      <div class="field"><label for="ns-zone">What's the Set For?</label>
+        <select id="ns-zone">
+          <option value="">My own set (no zone)</option>
+          <option value="EN1">EN1</option><option value="EN2">EN2</option><option value="EN3">EN3</option>
+          <option value="SP1">SP1 (incl. 200 pace)</option><option value="SP2">SP2 (incl. 100 pace, max effort)</option><option value="SP3">SP3</option>
+        </select></div>
+      <div class="field" style="display:flex;align-items:flex-end;"><button class="secondary" id="ns-recommend-btn" style="width:100%;">Recommend Set</button></div>
+    </div>
+    <div class="hint" id="ns-why" style="margin-top:-4px;"></div>
     <div class="row">
       <div class="field"><label for="ns-dist">Repeat Distance (yd)</label><input type="number" id="ns-dist" min="25" step="25" placeholder="e.g. 100" autocomplete="off"></div>
       <div class="field"><label for="ns-stroke">Stroke</label>
@@ -1732,7 +1742,7 @@ function exportCSV(){
     });
     grand += w.volume;
     const phaseLabel = w.phase==='down' ? 'Down' : w.phase==='taper' ? taperLabelFor(i) : (w.raceSpecific ? 'Race-specific' : 'Build');
-    return [w.weekNum, w.date, phaseLabel, w.volume, ...zoneVals, ...nscheds.map((sc,c)=> sc[i] ? (sc[i].n===null ? 'Taper' : sc[i].n+' x '+nsets[c].dist) : '')];
+    return [w.weekNum, w.date, phaseLabel, w.volume, ...zoneVals, ...nscheds.map((sc,c)=> sc[i] ? (sc[i].n===null ? 'None (meet week)' : sc[i].n+' x '+nsets[c].dist) : '')];
   });
   const totalRow = ['Total','','', grand, ...ZONES.map(z=>totals[z.key])];
 
@@ -2253,6 +2263,71 @@ function renderAll(){
 const NS_GROWTH = 0.125;
 const NS_MAX_RATIO = 3.3;
 const NS_HOLD_SHARE = 0.2, NS_HOLD_MAX = 3;
+/* Coach decisions (Dec 2026), matching SURGE's own volume rules:
+   - down weeks: the set runs NS_DOWN_FRAC of the planned N (SURGE cuts the week 20%);
+     the climb continues from the planned N the week after.
+   - first week back after a mid-season meet: NS_AFTER_MEET_FRAC of the pre-meet N
+     (SURGE's 90% rebuild rule), then back on the plan.
+   - taper: same pace, fewer repeats: half the last N in taper week 1, a third in week 2,
+     none in the meet week (keep intensity, cut volume; Bosquet et al. 2007). */
+const NS_DOWN_FRAC = 0.8, NS_AFTER_MEET_FRAC = 0.9;
+const NS_TAPER_FRACS = [1/2, 1/3];
+/* SET RECOMMENDER (coach request, Dec 2026). Ranges from the USA Swimming 7 Energy Zone
+   chart (Sr. age group) and Jon Urbanchek's color system; repeat distances lean short for
+   sprinters and long for distance swimmers; kick follows the TSM rule (fast kick under 200
+   = EN2, 200+ or fins = EN3); pull = all paddle work.
+   min: total set time range when the interval is a send-off (EN zones)
+   yd: total set yards range (used for SP zones, and for EN zones on rest intervals)
+   growth: weekly N increase; flat: hold N and progress pace instead (SP2/SP3 sets turn
+   into another zone when they get long). */
+const NS_ZONE_RULES = {
+  EN1:{min:[15,45], yd:[1500,4000], rest:'RI :10-:20', growth:0.125, rep:{sprint:100, mid:200, distance:300, puredistance:400}},
+  EN2:{min:[10,40], yd:[800,2000],  rest:'RI :15-:20', growth:0.125, rep:{sprint:100, mid:100, distance:200, puredistance:300}},
+  EN3:{min:[8,30],  yd:[600,1600],  rest:'RI :30-:45', growth:0.08,  rep:{sprint:50,  mid:100, distance:100, puredistance:150}},
+  SP1:{yd:[200,600], rest:'RI :10-:30, race tempo', growth:0.125, rep:{sprint:50, mid:50, distance:50, puredistance:50}},
+  SP2:{yd:[200,600], rest:'1:2 to 1:4 work to rest', growth:0, flat:true, rep:{sprint:50, mid:75, distance:100, puredistance:100}},
+  SP3:{yd:[25,100],  rest:'RI 1:00, full speed', growth:0, flat:true, rep:{sprint:25, mid:25, distance:25, puredistance:25}}
+};
+const NS_EVENT_POS = {sprint:0.2, mid:0.5, distance:0.8, puredistance:0.9};
+const NS_LEVEL_SCALE = {developmental:0.6, highschool:0.8, college:1.0, elite:1.2};
+const NS_ZONE_WEEK_SHARE = 0.5; // one set uses at most half the week's yards in its zone
+function nsSendoffSec(txt){ const m = /@\s*(\d{1,2}):(\d{2})/.exec(txt||''); return m ? (+m[1])*60 + (+m[2]) : 0; }
+function nsSp2Rest(dist){ return dist<=50 ? 'rest 2:00' : dist<=75 ? 'rest 3:00' : 'rest 4:00'; }
+function nsZoneWeekYards(zone, idx){
+  if(!weeks[idx]) return 0;
+  const pct = fullZonePctForWeek(weeks[idx], blendedZonePct(settings.eventType, settings.age, settings.sex), idx);
+  return Math.round(weeks[idx].volume * (pct[zone]||0));
+}
+// returns {dist, interval, target, why} for a zone, or null
+function nsRecommendSet(zone, type, endIdx, intervalTxt){
+  const r = NS_ZONE_RULES[zone]; if(!r) return null;
+  const ev = settings.eventType || 'mid';
+  let dist = r.rep[ev] || 100;
+  if(type==='Kick'){ if(zone==='EN2') dist = Math.min(dist,100); if(zone==='EN3') dist = 200; }
+  const pos = NS_EVENT_POS[ev] !== undefined ? NS_EVENT_POS[ev] : 0.5;
+  const scale = NS_LEVEL_SCALE[settings.level] || 1;
+  let interval = intervalTxt && intervalTxt.trim() ? intervalTxt.trim() : (zone==='SP2' ? nsSp2Rest(dist) : r.rest);
+  let target, basis;
+  const send = nsSendoffSec(interval);
+  if(r.min && send > 0){
+    const mins = (r.min[0] + pos*(r.min[1]-r.min[0])) * scale;
+    target = Math.round(mins*60/send); basis = `${Math.round(mins)} min of ${zone} at ${interval}`;
+  } else {
+    const yd = (r.yd[0] + pos*(r.yd[1]-r.yd[0])) * (r.flat || zone==='SP1' ? 1 : scale);
+    target = Math.round(yd/dist); basis = `about ${Math.round(yd).toLocaleString()} yd of ${zone}`;
+  }
+  const zy = nsZoneWeekYards(zone, endIdx);
+  let capped = false;
+  if(zy > 0){ const cap = Math.floor(zy*NS_ZONE_WEEK_SHARE/dist); if(cap >= 1 && target > cap){ target = cap; capped = true; } }
+  if(zone==='SP1') target = Math.min(target, Math.floor(600/dist));
+  target = Math.max(r.flat ? 2 : 4, target);
+  const why = `${zone} for a ${(ZONE_PROFILES[ev]||{label:ev}).label||ev} swimmer: ${dist}s, ${interval}, ${basis}` +
+    (capped ? `, capped at half of that week's planned ${zone} (${zy.toLocaleString()} yd)` : '') +
+    (r.flat ? `. ${zone} sets hold N; progress the pace instead.` : (zone==='EN3' ? '. EN3 climbs in smaller steps (8% a week).' : '.')) +
+    (type==='Kick' && zone==='EN2' ? ' Fast kick under 200 counts as EN2.' : '') + (type==='Kick' && zone==='EN3' ? ' EN3 kick: 200s, or add fins.' : '') +
+    (type==='Pull' ? ' Pull = all paddle work.' : '');
+  return {dist, interval, target, why};
+}
 function nsMeets(){
   const tbs = findTaperBlocks(weeks.map(w=>w.phase));
   return tbs.map((tb,k)=>{
@@ -2261,38 +2336,52 @@ function nsMeets(){
     return {lastIdx: tb.start-1, meetWeek: tb.end, label: isMain ? 'Main meet' : (lbl||('Meet '+(k+1)))};
   });
 }
+function nsAfterMeet(i){ return i>0 && weeks[i-1] && weeks[i-1].phase==='taper'; }
 function nsWindow(si, ei){
   const idxs = []; for(let i=si;i<=ei;i++) if(weeks[i] && weeks[i].phase!=='taper') idxs.push(i);
   const hold = Math.min(NS_HOLD_MAX, Math.max(1, Math.round(idxs.length*NS_HOLD_SHARE)));
-  const climbs = idxs.slice(hold).filter(i=>weeks[i].phase==='build').length;
+  const climbs = idxs.slice(hold).filter(i=>weeks[i].phase==='build' && !(i>si && nsAfterMeet(i))).length;
   return {idxs, hold, climbs};
 }
-function nsRecommendStart(target, climbs){
+function nsGrowth(zone){ const r = NS_ZONE_RULES[zone]; return r ? r.growth : NS_GROWTH; }
+function nsRecommendStart(target, climbs, zone){
   if(!(target>0)) return 0;
-  const ratio = Math.min(NS_MAX_RATIO, Math.pow(1+NS_GROWTH, Math.max(0,climbs)));
+  const g = nsGrowth(zone);
+  if(!(g>0)) return target;
+  const ratio = Math.min(NS_MAX_RATIO, Math.pow(1+g, Math.max(0,climbs)));
   return Math.max(1, Math.round(target/ratio));
 }
-// Week-by-week N for one set: {i: {n, note}}
+// Week-by-week N for one set: {i: {n, note, up}}. Runs through the taper of the meet it builds toward.
 function nsSchedule(ns){
   const out = {};
   const si = weeks.findIndex(w=>w.weekNum===ns.startWeek), ei = weeks.findIndex(w=>w.weekNum===ns.endWeek);
   if(si<0 || ei<si) return out;
+  let last = ei; while(weeks[last+1] && weeks[last+1].phase==='taper') last++;
   const win = nsWindow(si, ei);
-  const start = ns.startN || nsRecommendStart(ns.target, win.climbs);
+  const start = ns.startN || nsRecommendStart(ns.target, win.climbs, ns.zone);
   const r = win.climbs>0 && ns.target>start ? Math.pow(ns.target/start, 1/win.climbs) : 1;
-  let prev = start, k = 0, seen = 0;
-  for(let i=si;i<=ei;i++){
+  const tbs = findTaperBlocks(weeks.map(w=>w.phase));
+  let level = start, k = 0, seen = 0;
+  for(let i=si;i<=last;i++){
     const w = weeks[i];
-    if(w.phase==='taper'){ out[i] = {n:null, note:'Taper'}; continue; }
-    let n, note;
-    if(seen < win.hold){ n = start; note = seen===0 ? 'Start' : 'Hold'; }
-    else if(w.phase==='down'){ n = prev; note = 'Down week: hold'; }
-    else { k++; n = k===win.climbs ? Math.max(prev, ns.target) : Math.max(prev, Math.round(start*Math.pow(r,k))); note = n>prev ? '+'+(n-prev) : 'Hold'; }
-    seen++; prev = n; out[i] = {n, note};
+    if(w.phase==='taper'){
+      const tb = tbs.find(t=> i>=t.start && i<t.end), kk = i - tb.start, T = tb.end - tb.start;
+      if(kk === T-1){ out[i] = {n:null, note:'Meet week: none'}; continue; }
+      const f = NS_TAPER_FRACS[Math.min(kk, NS_TAPER_FRACS.length-1)];
+      out[i] = {n: Math.max(1, Math.round(level*f)), note: `Taper: ${kk===0?'half':'a third'}, same pace`};
+      continue;
+    }
+    if(i>si && nsAfterMeet(i)){ out[i] = {n: Math.max(1, Math.round(level*NS_AFTER_MEET_FRAC)), note:'After meet: 90%'}; seen++; continue; }
+    if(w.phase==='down' && i>si){ seen++; out[i] = {n: Math.max(1, Math.round(level*NS_DOWN_FRAC)), note:'Down week: 80%'}; continue; }
+    if(seen < win.hold){ seen++; out[i] = {n:start, note: seen===1 ? 'Start' : 'Hold'}; continue; }
+    seen++; k++;
+    const n = k===win.climbs ? Math.max(level, ns.target) : Math.max(level, Math.round(start*Math.pow(r,k)));
+    out[i] = {n, note: n>level ? '+'+(n-level) : 'Hold', up: n>level};
+    level = n;
   }
   return out;
 }
-function nsLabel(ns){ return `${ns.dist} ${ns.stroke} ${ns.type}${ns.interval ? ' '+ns.interval : ''}`; }
+function nsLabel(ns){ return `${ns.dist} ${ns.stroke} ${ns.type}${ns.interval ? ' '+ns.interval : ''}${ns.zone ? ' ('+ns.zone+')' : ''}`; }
 function nsWeekOption(i){ const w = weeks[i]; return `Wk ${w.weekNum} · ${formatDateDisplay(w.date)}`; }
 
 function nsFillForm(){
@@ -2315,8 +2404,10 @@ function nsUpdateRec(){
   const si = weeks.findIndex(w=>w.weekNum===sw), ei = weeks.findIndex(w=>w.weekNum===ew);
   if(!(target>0) || si<0 || ei<si){ el.textContent = ''; return; }
   const win = nsWindow(si, ei);
-  const rec = nsRecommendStart(target, win.climbs);
+  const zone = document.getElementById('ns-zone').value;
+  const rec = nsRecommendStart(target, win.climbs, zone);
   const own = +document.getElementById('ns-startn').value;
+  if(NS_ZONE_RULES[zone] && NS_ZONE_RULES[zone].flat){ el.textContent = `${zone}: hold ${own>0?own:target} all the way and make the pace faster.`; return; }
   const start = own>0 ? own : rec;
   const pct = win.climbs>0 && target>start ? (Math.pow(target/start,1/win.climbs)-1)*100 : 0;
   el.textContent = `Recommended start: ${rec}. ${own>0 ? 'Your start '+own+': ' : ''}about ${pct.toFixed(1)}% more a week over ${win.climbs} climbing weeks.`;
@@ -2324,6 +2415,20 @@ function nsUpdateRec(){
 ['ns-target','ns-startn'].forEach(id=> document.getElementById(id).addEventListener('input', nsUpdateRec));
 document.getElementById('ns-start').addEventListener('change', ()=>{ document.getElementById('ns-end').value=''; nsFillForm(); });
 document.getElementById('ns-end').addEventListener('change', nsUpdateRec);
+document.getElementById('ns-zone').addEventListener('change', nsUpdateRec);
+document.getElementById('ns-recommend-btn').addEventListener('click', ()=>{
+  const why = document.getElementById('ns-why'), zone = document.getElementById('ns-zone').value;
+  if(!weeks.length){ why.textContent = 'Generate a plan first.'; return; }
+  if(!zone){ why.textContent = "Pick what the set is for first (EN1 to SP3)."; return; }
+  const ew = +document.getElementById('ns-end').value, ei = weeks.findIndex(w=>w.weekNum===ew);
+  const rec = nsRecommendSet(zone, document.getElementById('ns-type').value, ei, document.getElementById('ns-int').value);
+  document.getElementById('ns-dist').value = rec.dist;
+  document.getElementById('ns-int').value = rec.interval;
+  document.getElementById('ns-target').value = rec.target;
+  document.getElementById('ns-startn').value = '';
+  why.textContent = 'Recommended: ' + rec.why + ' Change anything before you add it. Type a send-off like @1:00 and press Recommend again to size the set by time.';
+  nsUpdateRec();
+});
 document.getElementById('ns-add-btn').addEventListener('click', ()=>{
   const st = document.getElementById('ns-status');
   if(!weeks.length){ st.textContent = 'Generate a plan first.'; return; }
@@ -2335,9 +2440,10 @@ document.getElementById('ns-add-btn').addEventListener('click', ()=>{
   if(!startWeek || !endWeek || endWeek<=startWeek){ st.textContent = 'Pick a start week and a meet after it.'; return; }
   if(startN && startN>target){ st.textContent = 'The starting N is above the target.'; return; }
   const ns = {id: Date.now(), dist, stroke: document.getElementById('ns-stroke').value, type: document.getElementById('ns-type').value,
-    interval: (document.getElementById('ns-int').value||'').trim(), startWeek, endWeek, target, startN};
+    interval: (document.getElementById('ns-int').value||'').trim(), startWeek, endWeek, target, startN, zone: document.getElementById('ns-zone').value};
   settings.nSets = (settings.nSets||[]).concat([ns]);
   ['ns-dist','ns-int','ns-target','ns-startn'].forEach(id=> document.getElementById(id).value='');
+  document.getElementById('ns-why').textContent = '';
   st.textContent = `Added ${target} x ${nsLabel(ns)}.`;
   savePlan(); renderNSets();
 });
@@ -2350,7 +2456,7 @@ function renderNSets(){
   const sets = (settings.nSets||[]).filter(ns=> weeks.some(w=>w.weekNum===ns.startWeek));
   document.getElementById('ns-list').innerHTML = sets.map(ns=>{
     const sch = nsSchedule(ns); const first = Object.values(sch).find(x=>x.n);
-    return `<div class="ns-chip"><span><b>${first?first.n:'?'} → ${ns.target}</b> x ${xmlEscape(nsLabel(ns))} · wk ${ns.startWeek} to ${ns.endWeek}</span><button class="secondary" onclick="nsDelete(${ns.id})">Remove</button></div>`;
+    return `<div class="ns-chip"><span><b>${first?first.n:'?'}${first && first.n===ns.target ? '' : ' → '+ns.target}</b> x ${xmlEscape(nsLabel(ns))} · wk ${ns.startWeek} to ${ns.endWeek}</span><button class="secondary" onclick="nsDelete(${ns.id})">Remove</button></div>`;
   }).join('');
   const head = document.getElementById('ns-head'), body = document.getElementById('ns-body'), foot = document.getElementById('ns-foot');
   if(!sets.length || !weeks.length){ head.innerHTML=''; body.innerHTML=''; foot.innerHTML=''; return; }
@@ -2366,9 +2472,9 @@ function renderNSets(){
     rows += `<tr class="${w.phase==='taper'?'ns-taper':''}"><td>${nsWeekOption(i)}</td><td>${phase}</td>` + sets.map((ns,c)=>{
       const x = scheds[c][i];
       if(!x) return '<td></td>';
-      if(x.n===null) return '<td>Taper</td>';
+      if(x.n===null) return '<td>None<span class="ns-sub">Meet week</span></td>';
       tot[c] += x.n*ns.dist;
-      return `<td class="${/^\+/.test(x.note)?'ns-up':''}">${x.n} x ${ns.dist}<span class="ns-sub">${x.note} · ${(x.n*ns.dist).toLocaleString()} yd</span></td>`;
+      return `<td class="${x.up?'ns-up':''}">${x.n} x ${ns.dist}<span class="ns-sub">${x.note} · ${(x.n*ns.dist).toLocaleString()} yd</span></td>`;
     }).join('') + '</tr>';
   }
   body.innerHTML = rows;

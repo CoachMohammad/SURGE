@@ -153,6 +153,14 @@
   .phase-sel.is-down{color:var(--green);border-color:var(--green);background:rgba(53,201,124,0.12);}
   .edit-note{font-size:12px;color:var(--caution);margin:0 0 8px;display:none;}
   .edit-note.show{display:block;}
+  .ns-rec{font-size:12px;color:var(--accent);margin-top:4px;min-height:15px;}
+  .ns-list{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0;}
+  .ns-chip{display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:8px;padding:6px 10px;font-size:13px;}
+  .ns-chip b{color:var(--accent);}
+  .ns-chip button{padding:2px 8px;font-size:12px;}
+  #ns-table td.ns-up{font-weight:700;}
+  #ns-table td .ns-sub{display:block;font-size:11px;color:var(--text-dim);font-weight:400;}
+  #ns-table tr.ns-taper td{opacity:.55;}
   .table-legend .sw-actual{width:14px;height:10px;border-radius:3px;border:2px solid var(--accent-blue);display:inline-block;}
 
   .empty-state{color:var(--text-dim);font-size:13px;text-align:center;padding:30px 10px;}
@@ -353,6 +361,41 @@
         <thead><tr id="zone-table-head"></tr></thead>
         <tbody id="zone-table-body"></tbody>
         <tfoot><tr id="zone-table-foot"></tr></tfoot>
+      </table>
+    </div>
+  </section>
+
+  <div class="laneline"></div>
+
+  <!-- N SETS -->
+  <section class="panel" id="ns-panel">
+    <h2 class="section-label">4. N Sets</h2>
+    <div class="hint">Pick a set, when to start, which meet to build toward and how many repeats you want to reach. SURGE recommends a starting N and builds the week-to-week increases. Down weeks hold N, taper weeks skip the set, and N never goes down.</div>
+    <div class="row">
+      <div class="field"><label for="ns-dist">Repeat Distance (yd)</label><input type="number" id="ns-dist" min="25" step="25" placeholder="e.g. 100" autocomplete="off"></div>
+      <div class="field"><label for="ns-stroke">Stroke</label>
+        <select id="ns-stroke"><option>Fr</option><option>Bk</option><option>Br</option><option>Fly</option><option>IM</option><option>Prime</option><option>Choice</option></select></div>
+      <div class="field"><label for="ns-type">Swim / Kick / Pull</label>
+        <select id="ns-type"><option>Swim</option><option>Kick</option><option>Pull</option></select></div>
+      <div class="field"><label for="ns-int">Interval or Rest</label><input type="text" id="ns-int" placeholder="e.g. @1:30 or RI :20" autocomplete="off"></div>
+    </div>
+    <div class="row">
+      <div class="field"><label for="ns-start">Start Week</label><select id="ns-start"></select></div>
+      <div class="field"><label for="ns-end">Build Toward</label><select id="ns-end"></select></div>
+      <div class="field"><label for="ns-target">Target N (repeats)</label><input type="number" id="ns-target" min="2" step="1" placeholder="e.g. 30" autocomplete="off"></div>
+      <div class="field"><label for="ns-startn">Starting N (blank = recommended)</label><input type="number" id="ns-startn" min="1" step="1" placeholder="SURGE recommends" autocomplete="off">
+        <div class="ns-rec" id="ns-rec"></div></div>
+    </div>
+    <div class="btn-row">
+      <button class="primary" id="ns-add-btn">Add N Set</button>
+    </div>
+    <div class="status-msg" id="ns-status"></div>
+    <div class="ns-list" id="ns-list"></div>
+    <div class="table-wrap">
+      <table id="ns-table">
+        <thead><tr id="ns-head"></tr></thead>
+        <tbody id="ns-body"></tbody>
+        <tfoot><tr id="ns-foot"></tr></tfoot>
       </table>
     </div>
   </section>
@@ -1579,7 +1622,8 @@ function generatePlan(){
   // than the app silently re-applying the progression formula a second time.
   // The entered peak is the SEASON peak (blocks and waves, see planBlocks);
   // suggestVolumes places each earlier meet's peak on the season line.
-  settings = {numWeeks, startDate:startVal, peakVolume:peak, age, sex, eventType, level, prevPeak, quadPosition, weeksToComp1, weeksToComp2, miniTaperDays, comp1Date:comp1DateIso, comp2Date:comp2DateIso, mainMeetDate:mainMeetDateIso, mainTaperDays};
+  const keepNSets = settings.nSets || [];
+  settings = {numWeeks, startDate:startVal, peakVolume:peak, age, sex, eventType, level, prevPeak, quadPosition, weeksToComp1, weeksToComp2, miniTaperDays, comp1Date:comp1DateIso, comp2Date:comp2DateIso, mainMeetDate:mainMeetDateIso, mainTaperDays, nSets:keepNSets};
   // Down weeks come sooner at high volume (see downFreqAt), which depends on the
   // volumes, which depend on where the down weeks are - so settle it in a few passes.
   let phases = assignPhases(numWeeks, downFreq, weeksToComp1, weeksToComp2, miniTaperWeeks, mainTaperWeeks);
@@ -1673,7 +1717,9 @@ function exportCSV(){
   }
   const profile = ZONE_PROFILES[settings.eventType] || ZONE_PROFILES.mid;
   const basePct = blendedZonePct(settings.eventType, settings.age, settings.sex);
-  const header = ['Week','Date','Phase','Total (yd)', ...ZONES.map(z=>z.key+' ('+z.label+')')];
+  const nsets = (settings.nSets||[]).filter(ns=> weeks.some(w=>w.weekNum===ns.startWeek));
+  const nscheds = nsets.map(nsSchedule);
+  const header = ['Week','Date','Phase','Total (yd)', ...ZONES.map(z=>z.key+' ('+z.label+')'), ...nsets.map(ns=>'N Set: '+nsLabel(ns))];
   const totals = {}; ZONES.forEach(z=> totals[z.key]=0);
   let grand = 0;
 
@@ -1686,7 +1732,7 @@ function exportCSV(){
     });
     grand += w.volume;
     const phaseLabel = w.phase==='down' ? 'Down' : w.phase==='taper' ? taperLabelFor(i) : (w.raceSpecific ? 'Race-specific' : 'Build');
-    return [w.weekNum, w.date, phaseLabel, w.volume, ...zoneVals];
+    return [w.weekNum, w.date, phaseLabel, w.volume, ...zoneVals, ...nscheds.map((sc,c)=> sc[i] ? (sc[i].n===null ? 'Taper' : sc[i].n+' x '+nsets[c].dist) : '')];
   });
   const totalRow = ['Total','','', grand, ...ZONES.map(z=>totals[z.key])];
 
@@ -2187,7 +2233,146 @@ function renderAll(){
   updateSegmentWarning(weeks.map(w=>w.phase));
   renderSnapshot();
   renderZoneTable();
+  renderNSets();
   if(document.getElementById('chart-wrap').classList.contains('open')) renderChart();
+}
+
+/* ---------- N SETS (coach request, Dec 2026) ----------
+   The coach picks a set (distance, stroke, swim/kick/pull, interval), a start week, the
+   meet to build toward and the N to reach. SURGE recommends a starting N and builds the
+   week-to-week schedule. Modeled on the coach's 2023 N sets for Ivan (Nx100 @1:00,
+   Nx200 kick @3:00, Nx300 RI :20, weeks 3-15): each held its starting N for 3 weeks, then
+   grew about 13% a week to about 3.3x the start (5 to 17, 3 to 10), and he made every
+   scheduled N at a steady pace.
+   - Growth: up to NS_GROWTH (12.5% a week, the same as SURGE's safe step-up) on climbing
+     weeks, so starting N = target / 1.125^(climbing weeks).
+   - The start is never below 1/NS_MAX_RATIO (about 30%) of the target; in long windows the
+     weekly increase is smaller instead.
+   - Holds: the first weeks hold the starting N (about 20% of the window, at most 3, like
+     Ivan's 3 of 13); down weeks hold N; taper weeks skip the set; N never goes down. */
+const NS_GROWTH = 0.125;
+const NS_MAX_RATIO = 3.3;
+const NS_HOLD_SHARE = 0.2, NS_HOLD_MAX = 3;
+function nsMeets(){
+  const tbs = findTaperBlocks(weeks.map(w=>w.phase));
+  return tbs.map((tb,k)=>{
+    const isMain = k===tbs.length-1;
+    const lbl = taperLabelFor(tb.start).replace(/^.*\((.*)\).*$/,'$1');
+    return {lastIdx: tb.start-1, meetWeek: tb.end, label: isMain ? 'Main meet' : (lbl||('Meet '+(k+1)))};
+  });
+}
+function nsWindow(si, ei){
+  const idxs = []; for(let i=si;i<=ei;i++) if(weeks[i] && weeks[i].phase!=='taper') idxs.push(i);
+  const hold = Math.min(NS_HOLD_MAX, Math.max(1, Math.round(idxs.length*NS_HOLD_SHARE)));
+  const climbs = idxs.slice(hold).filter(i=>weeks[i].phase==='build').length;
+  return {idxs, hold, climbs};
+}
+function nsRecommendStart(target, climbs){
+  if(!(target>0)) return 0;
+  const ratio = Math.min(NS_MAX_RATIO, Math.pow(1+NS_GROWTH, Math.max(0,climbs)));
+  return Math.max(1, Math.round(target/ratio));
+}
+// Week-by-week N for one set: {i: {n, note}}
+function nsSchedule(ns){
+  const out = {};
+  const si = weeks.findIndex(w=>w.weekNum===ns.startWeek), ei = weeks.findIndex(w=>w.weekNum===ns.endWeek);
+  if(si<0 || ei<si) return out;
+  const win = nsWindow(si, ei);
+  const start = ns.startN || nsRecommendStart(ns.target, win.climbs);
+  const r = win.climbs>0 && ns.target>start ? Math.pow(ns.target/start, 1/win.climbs) : 1;
+  let prev = start, k = 0, seen = 0;
+  for(let i=si;i<=ei;i++){
+    const w = weeks[i];
+    if(w.phase==='taper'){ out[i] = {n:null, note:'Taper'}; continue; }
+    let n, note;
+    if(seen < win.hold){ n = start; note = seen===0 ? 'Start' : 'Hold'; }
+    else if(w.phase==='down'){ n = prev; note = 'Down week: hold'; }
+    else { k++; n = k===win.climbs ? Math.max(prev, ns.target) : Math.max(prev, Math.round(start*Math.pow(r,k))); note = n>prev ? '+'+(n-prev) : 'Hold'; }
+    seen++; prev = n; out[i] = {n, note};
+  }
+  return out;
+}
+function nsLabel(ns){ return `${ns.dist} ${ns.stroke} ${ns.type}${ns.interval ? ' '+ns.interval : ''}`; }
+function nsWeekOption(i){ const w = weeks[i]; return `Wk ${w.weekNum} · ${formatDateDisplay(w.date)}`; }
+
+function nsFillForm(){
+  const sSel = document.getElementById('ns-start'), eSel = document.getElementById('ns-end');
+  if(!weeks.length){ sSel.innerHTML = '<option value="">Generate a plan first</option>'; eSel.innerHTML = ''; return; }
+  const keepS = sSel.value, keepE = eSel.value;
+  sSel.innerHTML = weeks.map((w,i)=> w.phase==='taper' ? '' : `<option value="${w.weekNum}">${nsWeekOption(i)}</option>`).join('');
+  if(keepS && weeks.some(w=>String(w.weekNum)===keepS)) sSel.value = keepS;
+  else { const d = weeks.find(w=>w.weekNum>=3 && w.phase!=='taper'); if(d) sSel.value = d.weekNum; }
+  const sw = +sSel.value;
+  const meets = nsMeets().filter(m=> m.lastIdx>=0 && weeks[m.lastIdx].weekNum > sw);
+  eSel.innerHTML = meets.map(m=>`<option value="${weeks[m.lastIdx].weekNum}">${xmlEscape(m.label)} (sets end wk ${weeks[m.lastIdx].weekNum})</option>`).join('');
+  if(keepE && meets.some(m=>String(weeks[m.lastIdx].weekNum)===keepE)) eSel.value = keepE;
+  nsUpdateRec();
+}
+function nsUpdateRec(){
+  const el = document.getElementById('ns-rec');
+  const target = +document.getElementById('ns-target').value;
+  const sw = +document.getElementById('ns-start').value, ew = +document.getElementById('ns-end').value;
+  const si = weeks.findIndex(w=>w.weekNum===sw), ei = weeks.findIndex(w=>w.weekNum===ew);
+  if(!(target>0) || si<0 || ei<si){ el.textContent = ''; return; }
+  const win = nsWindow(si, ei);
+  const rec = nsRecommendStart(target, win.climbs);
+  const own = +document.getElementById('ns-startn').value;
+  const start = own>0 ? own : rec;
+  const pct = win.climbs>0 && target>start ? (Math.pow(target/start,1/win.climbs)-1)*100 : 0;
+  el.textContent = `Recommended start: ${rec}. ${own>0 ? 'Your start '+own+': ' : ''}about ${pct.toFixed(1)}% more a week over ${win.climbs} climbing weeks.`;
+}
+['ns-target','ns-startn'].forEach(id=> document.getElementById(id).addEventListener('input', nsUpdateRec));
+document.getElementById('ns-start').addEventListener('change', ()=>{ document.getElementById('ns-end').value=''; nsFillForm(); });
+document.getElementById('ns-end').addEventListener('change', nsUpdateRec);
+document.getElementById('ns-add-btn').addEventListener('click', ()=>{
+  const st = document.getElementById('ns-status');
+  if(!weeks.length){ st.textContent = 'Generate a plan first.'; return; }
+  const dist = +document.getElementById('ns-dist').value, target = +document.getElementById('ns-target').value;
+  const startWeek = +document.getElementById('ns-start').value, endWeek = +document.getElementById('ns-end').value;
+  const startN = +document.getElementById('ns-startn').value || 0;
+  if(!(dist>0)){ st.textContent = 'Enter the repeat distance.'; return; }
+  if(!(target>=2)){ st.textContent = 'Enter the target N.'; return; }
+  if(!startWeek || !endWeek || endWeek<=startWeek){ st.textContent = 'Pick a start week and a meet after it.'; return; }
+  if(startN && startN>target){ st.textContent = 'The starting N is above the target.'; return; }
+  const ns = {id: Date.now(), dist, stroke: document.getElementById('ns-stroke').value, type: document.getElementById('ns-type').value,
+    interval: (document.getElementById('ns-int').value||'').trim(), startWeek, endWeek, target, startN};
+  settings.nSets = (settings.nSets||[]).concat([ns]);
+  ['ns-dist','ns-int','ns-target','ns-startn'].forEach(id=> document.getElementById(id).value='');
+  st.textContent = `Added ${target} x ${nsLabel(ns)}.`;
+  savePlan(); renderNSets();
+});
+function nsDelete(id){
+  settings.nSets = (settings.nSets||[]).filter(n=>n.id!==id);
+  savePlan(); renderNSets();
+}
+function renderNSets(){
+  nsFillForm();
+  const sets = (settings.nSets||[]).filter(ns=> weeks.some(w=>w.weekNum===ns.startWeek));
+  document.getElementById('ns-list').innerHTML = sets.map(ns=>{
+    const sch = nsSchedule(ns); const first = Object.values(sch).find(x=>x.n);
+    return `<div class="ns-chip"><span><b>${first?first.n:'?'} → ${ns.target}</b> x ${xmlEscape(nsLabel(ns))} · wk ${ns.startWeek} to ${ns.endWeek}</span><button class="secondary" onclick="nsDelete(${ns.id})">Remove</button></div>`;
+  }).join('');
+  const head = document.getElementById('ns-head'), body = document.getElementById('ns-body'), foot = document.getElementById('ns-foot');
+  if(!sets.length || !weeks.length){ head.innerHTML=''; body.innerHTML=''; foot.innerHTML=''; return; }
+  const scheds = sets.map(nsSchedule);
+  let lo = Infinity, hi = -1;
+  scheds.forEach(sc=> Object.keys(sc).forEach(k=>{ lo=Math.min(lo,+k); hi=Math.max(hi,+k); }));
+  head.innerHTML = '<th>Week</th><th>Phase</th>' + sets.map(ns=>`<th>${xmlEscape(nsLabel(ns))}</th>`).join('');
+  const tot = sets.map(()=>0);
+  let rows = '';
+  for(let i=lo;i<=hi;i++){
+    const w = weeks[i];
+    const phase = w.phase==='taper' ? taperLabelFor(i) : (w.phase==='down' ? 'Down' : 'Build');
+    rows += `<tr class="${w.phase==='taper'?'ns-taper':''}"><td>${nsWeekOption(i)}</td><td>${phase}</td>` + sets.map((ns,c)=>{
+      const x = scheds[c][i];
+      if(!x) return '<td></td>';
+      if(x.n===null) return '<td>Taper</td>';
+      tot[c] += x.n*ns.dist;
+      return `<td class="${/^\+/.test(x.note)?'ns-up':''}">${x.n} x ${ns.dist}<span class="ns-sub">${x.note} · ${(x.n*ns.dist).toLocaleString()} yd</span></td>`;
+    }).join('') + '</tr>';
+  }
+  body.innerHTML = rows;
+  foot.innerHTML = '<td>Total</td><td></td>' + tot.map(t=>`<td>${t.toLocaleString()} yd</td>`).join('');
 }
 
 /* ---------- link with the SURGE Practice Log (/log/, same website, same device) ----------

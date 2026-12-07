@@ -233,7 +233,7 @@
         <input type="hidden" id="in-comp2-date">
       </div>
       <div class="field">
-        <label for="in-minitaper">Mini-Taper Length, Days (Comp 1 / 2; meets 12+ weeks before the next get a full 3-week taper plus the meet week)</label>
+        <label for="in-minitaper">Mini-Taper Length, Days (Comp 1 / 2; meets 12+ weeks before the next get a full 2-week taper plus the meet week)</label>
         <input type="number" id="in-minitaper" min="3" max="21" placeholder="e.g. 10" autocomplete="off">
       </div>
       <div class="field">
@@ -479,7 +479,7 @@ const DEFAULT_MINI_TAPER_DAYS = 10;
      at half the main taper's cut. Hellard et al. 2013 (French national team): 26 of 85
      training periods had their best winter swim at the prep meet ~3 weeks before the main
      meet, i.e. peaked too early, so a meet that close gets only a light rest.
-   - 12 weeks or more: a full taper, 3 weeks before the meet plus the meet week, as deep as
+   - 12 weeks or more: a full taper, 2 weeks before the meet plus the meet week (Dec 2026 coach call), as deep as
      the main taper. Mujika et al. 1996: swimmers whose meets were ~15 weeks apart improved
      significantly with each of two full 3-4 week tapers (+2.9%, +3.2%).
    - 6 to 11 weeks: the mini-taper length, with the cut stepping up evenly from half to the
@@ -489,7 +489,7 @@ const DEFAULT_MINI_TAPER_DAYS = 10;
    judgment built on those two studies. */
 const SPACED_LIGHT_MAX_WEEKS = 5;
 const SPACED_FULL_MIN_WEEKS = 12;
-const FULL_SECONDARY_TAPER_WEEKS = 3 + 1;   // 3 weeks before the meet plus the meet week
+const FULL_SECONDARY_TAPER_WEEKS = 2 + 1;   // Comp 1 / Comp 2: 2 weeks before the meet plus the meet week (main meet gets 3 + meet week)
 const LIGHT_TAPER_DEPTH = 0.5;
 function secondaryTaper(gapWeeks, miniTaperWeeks){
   if(!(gapWeeks > SPACED_LIGHT_MAX_WEEKS)) return {weeks:miniTaperWeeks, depth:LIGHT_TAPER_DEPTH, kind:'light', gap:gapWeeks};
@@ -1703,12 +1703,17 @@ document.getElementById('chart-toggle-btn').addEventListener('click', ()=>{
 /* Labels a taper week as "Taper" (single-peak season) or "Taper 1"/"Taper 2"
    (dual-peak season with a mid-season competition), by locating which contiguous
    taper block a given week index falls in. */
-function taperLabelFor(weekIdx){
+// markMeet: label the last week of a taper block "Meet week" so the table reads
+// "3 taper weeks + meet week" instead of 4 taper weeks.
+function taperLabelFor(weekIdx, markMeet){
   const phasesArr = weeks.map(w=>w.phase);
   const blocks = findTaperBlocks(phasesArr);
-  if(blocks.length <= 1) return 'Taper';
   const blockNum = blocks.findIndex(b=> weekIdx >= b.start && weekIdx < b.end);
+  const isMeet = markMeet && blockNum >= 0 && weekIdx === blocks[blockNum].end - 1;
+  const word = isMeet ? 'Meet week' : 'Taper';
+  if(blocks.length <= 1) return word;
   const isLast = blockNum === blocks.length-1;
+  if(isMeet) return isLast ? `${word} (Main)` : `${word} (Comp ${blockNum+1})`;
   return isLast ? `Taper ${blocks.length} (Main)` : `Taper ${blockNum+1} (Comp ${blockNum+1})`;
 }
 
@@ -1744,7 +1749,7 @@ function exportCSV(){
       return yd;
     });
     grand += w.volume;
-    const phaseLabel = w.phase==='down' ? 'Down' : w.phase==='taper' ? taperLabelFor(i) : (w.raceSpecific ? 'Race-specific' : 'Build');
+    const phaseLabel = w.phase==='down' ? 'Down' : w.phase==='taper' ? taperLabelFor(i, true) : (w.raceSpecific ? 'Race-specific' : 'Build');
     return [w.weekNum, w.date, phaseLabel, w.volume, ...zoneVals, ...nscheds.map((sc,c)=> sc[i] ? (sc[i].n===null ? 'None (meet week)' : sc[i].n+' x '+nsets[c].dist) : '')];
   });
   const totalRow = ['Total','','', grand, ...ZONES.map(z=>totals[z.key])];
@@ -2048,7 +2053,7 @@ function renderZoneTable(){
     }).join('');
     grandTotal += w.volume;
     const rowClass = w.phase==='down' ? ' class="row-down"' : (w.raceSpecific ? ' class="row-race"' : '');
-    const raceBadgeText = w.phase==='taper' ? taperLabelFor(i).replace(/ \((Comp \d+|Main)\)/,'') : 'Race';
+    const raceBadgeText = w.phase==='taper' ? taperLabelFor(i, true).replace(/ \((Comp \d+|Main)\)/,'') : 'Race';
     const badge = w.phase==='taper'
       ? `<span class="race-badge" title="Keep at least 80% of normal sessions this week, each one shorter.">${raceBadgeText}</span>`
       : `<select class="phase-sel${w.phase==='down'?' is-down':''}" data-idx="${i}" aria-label="Week ${w.weekNum} type"><option value="build"${w.phase==='build'?' selected':''}>Build</option><option value="down"${w.phase==='down'?' selected':''}>Down</option></select>`;
@@ -2471,7 +2476,7 @@ function renderNSets(){
   let rows = '';
   for(let i=lo;i<=hi;i++){
     const w = weeks[i];
-    const phase = w.phase==='taper' ? taperLabelFor(i) : (w.phase==='down' ? 'Down' : 'Build');
+    const phase = w.phase==='taper' ? taperLabelFor(i, true) : (w.phase==='down' ? 'Down' : 'Build');
     rows += `<tr class="${w.phase==='taper'?'ns-taper':''}"><td>${nsWeekOption(i)}</td><td>${phase}</td>` + sets.map((ns,c)=>{
       const x = scheds[c][i];
       if(!x) return '<td></td>';

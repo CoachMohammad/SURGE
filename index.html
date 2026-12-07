@@ -1385,7 +1385,7 @@ function fillWaveWeeks(phasesArr, vols, fromIdx, toIdx, seasonPeak, age, skipLog
     const share = gapShare(CURVE_GAP_SHARE, nb);
     const shareBack = gapShare(CURVE_GAP_SHARE_AFTER_DOWN, nb);
     const riseCapPct = youth ? YOUTH_RISE_PCT : (j < OPENING_WEEKS ? OPENING_RISE_PCT : STEP_RISE_PCT);
-    let cur, base = null;
+    let cur, base = null, rebuild = false;
     if(j===0 || (lb === null && !hitTaper)){
       cur = seasonPeak*OPENING_START_FRAC;
     } else if(lb === null && hitTaper){
@@ -1396,6 +1396,7 @@ function fillWaveWeeks(phasesArr, vols, fromIdx, toIdx, seasonPeak, age, skipLog
       // j-1 is the meet week; j-2 is the week right before it
       base = j>=2 ? vols[j-2] : top*0.9;
       cur = base * (1 + POST_MEET_RESUME_RISE);
+      rebuild = true;
     } else if(bl.segStart > 0 && phasesArr[bl.segStart-1]==='taper' && buildsSince(phasesArr, bl.segStart, j) >= 1 && rebuildingAfterMeet(phasesArr, vols, j)){
       // Coach decision (Dec 2026): from the second week back, up to POST_MEET_WEEK2_RISE a week
       // until back at the pre-meet level (never above it).
@@ -1407,6 +1408,7 @@ function fillWaveWeeks(phasesArr, vols, fromIdx, toIdx, seasonPeak, age, skipLog
       base = null;
       // each week after that: +25% until back at the pre-meet level (distance: week 3 back; sprinters' deeper taper: week 4)
       cur = Math.max(lb, Math.min(pre, lb*(1+POST_MEET_WEEK2_RISE)));
+      rebuild = true;
     } else {
       base = lb;
       cur = lb + (phasesArr[j-1]==='down' ? shareBack : share)*(top - lb);
@@ -1428,12 +1430,14 @@ function fillWaveWeeks(phasesArr, vols, fromIdx, toIdx, seasonPeak, age, skipLog
     // Safety cap on the jump: average of the last 4 NON-taper weeks. A taper is planned
     // rest, not lost fitness, so counting it (as before Dec 2026) pulled the first weeks
     // back after a meet well under the coach's rule (90%, then back to the pre-meet level)
-    // and made week 2 back lower than week 1.
-    { const prev = [];
+    // and made week 2 back lower than week 1. The climb back after a meet (rebuild) skips
+    // this cap: its own +12% / +25% / pre-meet ceiling rules already bound it (coach, Dec 2026).
+    if(!rebuild){ const prev = [];
       for(let q=j-1; q>=0 && prev.length<4; q--) if(phasesArr[q] !== 'taper') prev.push(vols[q]);
       if(prev.length === 4){
         const avg4 = prev.reduce((a,b)=>a+b,0)/4;
-        if(avg4 > 0) cur = Math.min(cur, avg4*SAFE_ACWR_CAP);
+        // the cap holds a week level; it never pushes a build week below the one before it
+        if(avg4 > 0) cur = Math.min(cur, Math.max(avg4*SAFE_ACWR_CAP, lb !== null ? lb : 0));
       }
     }
     vols[j] = floor50(cur);
@@ -2303,8 +2307,41 @@ function recountDownWeeksAfter(phasesArr, idx, segEnd){
    follows recalculates off the new peak (same mechanism validated a few edits ago).
    Editing a week that's already inside a taper is left as a standalone override,
    same as any other single-week edit - no ramp exists inside a taper to re-derive. */
+/* Coach request (Dec 2026): the climb back after a Comp meet is built from the volume the
+   swimmer actually did before the meet, not the original plan. When a week of a Comp taper
+   (including the meet week) gets a real number, the planned weeks after the meet re-plan
+   from it (first week back = 12% above the real week before the meet week, then +25% a week
+   to the pre-meet level). Logged weeks never change. If that stretch ends in another taper
+   with nothing logged, that taper and the climb after it follow too. */
+function replanAfterCompTaper(tb, phasesArr){
+  const tbs = findTaperBlocks(phasesArr);
+  if(!tb || tb === tbs[tbs.length-1]) return false;      // main meet: nothing after it
+  const nextSeg = findBuildSegments(phasesArr).find(sg=> sg.start === tb.end);
+  if(!nextSeg) return false;
+  const vols = weeks.map(w=>w.volume);
+  fillWaveWeeks(phasesArr, vols, nextSeg.start, nextSeg.end, settings.peakVolume, settings.age, true);
+  vols.forEach((v,i)=>{ weeks[i].volume = v; });
+  recountDownWeeksAfter(phasesArr, tb.end-1, nextSeg.end);   // down weeks follow the new climb
+  fillWaveWeeks(phasesArr, vols, nextSeg.start, nextSeg.end, settings.peakVolume, settings.age, true);
+  const nt = tbs.find(x=> x.start === nextSeg.end);
+  if(nt && !weeks.slice(nt.start, nt.end).some(w=>w.actual)){
+    const isMain = nt === tbs[tbs.length-1], sec = isMain ? null : secondaryTaperFor(nt, phasesArr);
+    const fr = taperFracs(settings.eventType, settings.age, settings.sex, isMain, sec ? sec.depth : undefined);
+    taperWeeks(vols, nt, vols[nextSeg.end-1], fr.high, fr.low);
+  }
+  vols.forEach((v,i)=>{ weeks[i].volume = v; });
+  if(nt && !weeks.slice(nt.start, nt.end).some(w=>w.actual)) replanAfterCompTaper(nt, phasesArr);
+  return true;
+}
+function taperBlockOf(idx, phasesArr){ return findTaperBlocks(phasesArr).find(tb=> idx >= tb.start && idx < tb.end); }
+
 function recalcAfterPeakEdit(editedIdx, newVolume){
-  if(weeks[editedIdx].phase === 'taper') return;
+  if(weeks[editedIdx].phase === 'taper'){
+    const pa = weeks.map(w=>w.phase);
+    weeks[editedIdx].volume = newVolume;
+    replanAfterCompTaper(taperBlockOf(editedIdx, pa), pa);
+    return;
+  }
   const phasesArr = weeks.map(w=>w.phase);
   const segments = findBuildSegments(phasesArr);
   const seg = segments.find(s=> editedIdx >= s.start && editedIdx < s.end);
@@ -2321,8 +2358,11 @@ function recalcAfterPeakEdit(editedIdx, newVolume){
     const sec = isMain ? null : secondaryTaperFor(nextTaper, phasesArr);
     const fr = taperFracs(settings.eventType, settings.age, settings.sex, isMain, sec ? sec.depth : undefined);
     taperWeeks(vols, nextTaper, newVolume, fr.high, fr.low);
-    const nextSeg = segments.find(sg=> sg.start === nextTaper.end);
-    if(nextSeg) fillWaveWeeks(phasesArr, vols, nextSeg.start, nextSeg.end, settings.peakVolume, settings.age, true);
+    for(let q=nextTaper.start;q<nextTaper.end;q++){ if(weeks[q].actual) vols[q] = weeks[q].volume; }   // logged taper weeks stay
+    vols.forEach((v,i)=>{ weeks[i].volume = v; });
+    weeks[editedIdx].volume = newVolume;
+    replanAfterCompTaper(nextTaper, phasesArr);
+    return;
   } else {
     // Any other build or down week: logged weeks after it stay as logged, the down-week
     // count restarts from the most recent logged/edited week, and the rest of this
@@ -2783,7 +2823,8 @@ function bridgePublish(){
   }catch(e){ /* best effort */ }
 }
 // Coach request (Oct 2026): a total sent from the log changes ONLY that week's total volume,
-// and only when it differs. No down-week check and no re-plan of the other weeks. The week is
+// and only when it differs. No down-week check and no re-plan of the other weeks. Exception
+// (Dec 2026): a week of a Comp taper re-plans the climb after that meet (replanAfterCompTaper). The week is
 // marked as logged (blue outline) so a later re-plan from another edit keeps the real number.
 // Its zone yards follow from the new total, as for any week.
 function bridgeApplyActual(date, yards){
@@ -2793,6 +2834,11 @@ function bridgeApplyActual(date, yards){
   if(weeks[idx].volume === v) return '';
   weeks[idx].volume = v;
   weeks[idx].actual = true;
+  if(weeks[idx].phase === 'taper'){
+    const pa = weeks.map(w=>w.phase);
+    if(replanAfterCompTaper(taperBlockOf(idx, pa), pa))
+      return `Week ${idx+1} total set to ${v.toLocaleString()} from the Practice Log. The weeks after the meet were re-planned from it; logged weeks were not changed.`;
+  }
   return `Week ${idx+1} total set to ${v.toLocaleString()} from the Practice Log. Nothing else in the plan was changed.`;
 }
 function bridgeSync(){

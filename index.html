@@ -404,7 +404,7 @@
   <!-- N SETS -->
   <section class="panel" id="ns-panel">
     <h2 class="section-label">4. N Sets</h2>
-    <div class="hint">Pick what the set is for and press Recommend Set, or write your own. SURGE fits the set to this athlete's event, level and weekly zone plan, recommends a starting N and builds the week-to-week schedule. Down weeks run 20% shorter, the first week back after a meet runs at 90%, and tapers keep a short version at the same pace (half, then a third, none in the meet week).</div>
+    <div class="hint">Pick what the set is for and press Recommend Set, or write your own. SURGE fits the set to this athlete's event, level and weekly zone plan, recommends a starting N and builds the week-to-week schedule. Down weeks run 20% shorter, the first week back after a meet runs at 90% of the set, and tapers keep a short version at the same pace (half, then a third, none in the meet week).</div>
     <div class="row">
       <div class="field"><label for="ns-zone">What's the Set For?</label>
         <select id="ns-zone">
@@ -780,7 +780,29 @@ const REENTRY_WEEKS = 3;
    return to peak volume the week right after competing doesn't account for that, but
    the old trough-based start (per an earlier fix) was too conservative in the other
    direction. 0.90 is a modest, coach-judgment middle ground, not a cited figure. */
-const POST_COMP_RESUME_FRAC = 0.90;
+const POST_COMP_RESUME_FRAC = 0.90;   // no longer used for volume (kept for reference)
+/* Coach decision (Dec 2026): the first week back after a Comp 1 / Comp 2 meet is 12% above
+   the week right before the meet week (the last taper week), then the plan climbs from there
+   at the normal step cap (12.5% a week, 10% under 16). The old rule (90% of the last full
+   build week, then 100%) jumped 2x off the meet week and put the 4-week acute:chronic ratio
+   at 1.5-1.8 in week 2 back; this rule keeps it about 1.0-1.4, under the 1.5 danger line
+   (Gabbett 2016) and the 1.56 injury threshold seen in college swimmers (Pollen et al. 2021). */
+const POST_MEET_RESUME_RISE = 0.12;
+/* No down week while a swimmer is still climbing back to the pre-meet level after a Comp
+   taper: the taper and the lighter rebuild weeks are already the recovery. Once a week
+   reaches REBUILD_DONE_FRAC of the last full week before that taper, the regular down-week
+   count applies again (a down week already due lands then). */
+const REBUILD_DONE_FRAC = 0.97;
+function rebuildingAfterMeet(phasesArr, vols, i){
+  if(!vols) return false;
+  let s = i; while(s>0 && phasesArr[s-1]!=='taper') s--;
+  if(s===0) return false;                       // no taper before this build stretch
+  let t = s-1; while(t>=0 && phasesArr[t]==='taper') t--;
+  if(t<0) return false;
+  const target = (vols[t]||0) * REBUILD_DONE_FRAC;
+  for(let q=s;q<i;q++){ if((vols[q]||0) >= target) return false; }
+  return true;                                  // still below the pre-meet level
+}
 function reentryZonePct(pct, weekNum){
   if(weekNum > REENTRY_WEEKS) return pct;
   const highTotal = pct.EN3 + pct.SP1 + pct.SP2 + pct.SP3;
@@ -1181,7 +1203,7 @@ function assignPhases(numWeeks, downFreq, weeksToComp1, weeksToComp2, miniTaperW
       if(meetCall(phases, i, sinceDown, freqHere, meetMode(meetMap[i])).rest){ phases[i]='down'; sinceDown = 0; }
       continue;
     }
-    if(sinceDown >= freqHere && !taperWithinTwo && !meetTakesNextDown(phases, meetMap, i, sinceDown, freqHere)){ phases[i]='down'; sinceDown = 0; }
+    if(sinceDown >= freqHere && !taperWithinTwo && !rebuildingAfterMeet(phases, volumeHint, i) && !meetTakesNextDown(phases, meetMap, i, sinceDown, freqHere)){ phases[i]='down'; sinceDown = 0; }
   }
   // Reported back to generatePlan so a competition that couldn't be fit is flagged
   // to the coach instead of silently dropped.
@@ -1245,8 +1267,8 @@ function findBuildSegments(phases){
    after meets and between blocks; coach set this between 10% and 15%), YOUTH_RISE_PCT
    for swimmers under 16, and never above SAFE_ACWR_CAP x the average of the previous
    4 weeks (Gabbett 2016). Down weeks are DOWN_CUT_PCT below the last build week. The
-   first week back after a meet is POST_COMP_RESUME_FRAC of the last full week before
-   that taper. Week 1 starts at OPENING_START_FRAC of the season peak after the
+   first week back after a meet is POST_MEET_RESUME_RISE above the week right before the
+   meet week. Week 1 starts at OPENING_START_FRAC of the season peak after the
    off-season break. If a season is too short to reach the peak within these limits,
    the plan tapers from what it reached and says so (see generatePlan).
    Replaces the earlier straight-line and ramp-plus-plateau models. */
@@ -1361,12 +1383,12 @@ function fillWaveWeeks(phasesArr, vols, fromIdx, toIdx, seasonPeak, age, skipLog
       cur = seasonPeak*OPENING_START_FRAC;
     } else if(lb === null && hitTaper){
       // Coach decision (Sep 2026): after a mid-season meet's taper, rebuild over a
-      // couple of weeks. First week back at POST_COMP_RESUME_FRAC of the last full week
-      // before the taper; second week back returns to that level (see below); the
-      // curve then carries on, climbing less aggressively as it nears the top.
-      let t = j-1; while(t>=0 && phasesArr[t]==='taper') t--;
-      base = t>=0 ? vols[t] : top*0.9;
-      cur = base * POST_COMP_RESUME_FRAC;
+      // couple of weeks. First week back is POST_MEET_RESUME_RISE above the week right
+      // before the meet week; after that it climbs at the step cap toward the pre-meet
+      // level (see below), then the curve carries on.
+      // j-1 is the meet week; j-2 is the week right before it
+      base = j>=2 ? vols[j-2] : top*0.9;
+      cur = base * (1 + POST_MEET_RESUME_RISE);
     } else if(bl.segStart > 0 && phasesArr[bl.segStart-1]==='taper' && buildsSince(phasesArr, bl.segStart, j) === 1){
       // second week back after a meet: back to the pre-meet level
       let t = bl.segStart-1; while(t>=0 && phasesArr[t]==='taper') t--;
@@ -2216,7 +2238,7 @@ function recountDownWeeksAfter(phasesArr, idx, segEnd){
       if(meetCall(phasesArr, j, sinceDown, freq, meetMode(meetMap[j])).rest){ phasesArr[j]='down'; sinceDown = 0; }
       else phasesArr[j]='build';
     }
-    else if(sinceDown >= freq && !taperWithinTwo && !meetTakesNextDown(phasesArr, meetMap, j, sinceDown, freq)){ phasesArr[j]='down'; sinceDown = 0; }
+    else if(sinceDown >= freq && !taperWithinTwo && !rebuildingAfterMeet(phasesArr, weeks.map(w=>w.volume), j) && !meetTakesNextDown(phasesArr, meetMap, j, sinceDown, freq)){ phasesArr[j]='down'; sinceDown = 0; }
     else phasesArr[j]='build';
     weeks[j].phase = phasesArr[j];
   }
@@ -2276,7 +2298,7 @@ function recalcAfterPeakEdit(editedIdx, newVolume){
 
   if(nextTaper && editedIdx === seg.end-1 && phasesArr[editedIdx]==='build'){
     // Edited the last full week before a taper: the taper follows it, and the block
-    // after the meet restarts from POST_COMP_RESUME_FRAC of the new number.
+    // after the meet re-plans from the taper it now follows.
     const sec = isMain ? null : secondaryTaperFor(nextTaper, phasesArr);
     const fr = taperFracs(settings.eventType, settings.age, settings.sex, isMain, sec ? sec.depth : undefined);
     taperWeeks(vols, nextTaper, newVolume, fr.high, fr.low);

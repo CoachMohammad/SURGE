@@ -782,16 +782,18 @@ const REENTRY_WEEKS = 3;
    direction. 0.90 is a modest, coach-judgment middle ground, not a cited figure. */
 const POST_COMP_RESUME_FRAC = 0.90;   // no longer used for volume (kept for reference)
 /* Coach decision (Dec 2026): the first week back after a Comp 1 / Comp 2 meet is 12% above
-   the week right before the meet week (the last taper week), then the plan climbs from there
-   at the normal step cap (12.5% a week, 10% under 16). The old rule (90% of the last full
+   the week right before the meet week (the last taper week), the second week back is 25%
+   above the first, and the third week back returns to the pre-meet level; then the normal
+   climb (12.5% a week step cap, 10% under 16). The old rule (90% of the last full
    build week, then 100%) jumped 2x off the meet week and put the 4-week acute:chronic ratio
    at 1.5-1.8 in week 2 back; this rule keeps it about 1.0-1.4, under the 1.5 danger line
    (Gabbett 2016) and the 1.56 injury threshold seen in college swimmers (Pollen et al. 2021). */
 const POST_MEET_RESUME_RISE = 0.12;
+const POST_MEET_WEEK2_RISE = 0.25;   // second week back: +25% over the first; third week back: pre-meet level
 /* No down week while a swimmer is still climbing back to the pre-meet level after a Comp
    taper: the taper and the lighter rebuild weeks are already the recovery. Once a week
-   reaches REBUILD_DONE_FRAC of the last full week before that taper, the regular down-week
-   count applies again (a down week already due lands then). */
+   reaches REBUILD_DONE_FRAC of the last full week before that taper, the down-week count
+   starts from zero. Listed meets during the climb swim through unless the coach says rest. */
 const REBUILD_DONE_FRAC = 0.97;
 function rebuildingAfterMeet(phasesArr, vols, i){
   if(!vols) return false;
@@ -1199,11 +1201,16 @@ function assignPhases(numWeeks, downFreq, weeksToComp1, weeksToComp2, miniTaperW
     // holding their heaviest steady load in the weeks right before the taper.
     const taperWithinTwo = ((i+1 < numWeeks) && phases[i+1]==='taper') || ((i+2 < numWeeks) && phases[i+2]==='taper');
     const freqHere = volumeHint ? downFreqAt(Math.max(volumeHint[i]||0, i>0 ? (volumeHint[i-1]||0) : 0), peakHint, downFreq) : downFreq;
+    if(rebuildingAfterMeet(phases, volumeHint, i)){ // climbing back after a Comp meet: no down week, count starts once back
+      sinceDown = 0;
+      if(meetMap[i] && meetMode(meetMap[i])==='rest') phases[i]='down';
+      continue;
+    }
     if(meetMap[i]){ // a listed meet: SURGE's call (or the coach's) replaces the regular cadence this week
       if(meetCall(phases, i, sinceDown, freqHere, meetMode(meetMap[i])).rest){ phases[i]='down'; sinceDown = 0; }
       continue;
     }
-    if(sinceDown >= freqHere && !taperWithinTwo && !rebuildingAfterMeet(phases, volumeHint, i) && !meetTakesNextDown(phases, meetMap, i, sinceDown, freqHere)){ phases[i]='down'; sinceDown = 0; }
+    if(sinceDown >= freqHere && !taperWithinTwo && !meetTakesNextDown(phases, meetMap, i, sinceDown, freqHere)){ phases[i]='down'; sinceDown = 0; }
   }
   // Reported back to generatePlan so a competition that couldn't be fit is flagged
   // to the coach instead of silently dropped.
@@ -1389,11 +1396,17 @@ function fillWaveWeeks(phasesArr, vols, fromIdx, toIdx, seasonPeak, age, skipLog
       // j-1 is the meet week; j-2 is the week right before it
       base = j>=2 ? vols[j-2] : top*0.9;
       cur = base * (1 + POST_MEET_RESUME_RISE);
-    } else if(bl.segStart > 0 && phasesArr[bl.segStart-1]==='taper' && buildsSince(phasesArr, bl.segStart, j) === 1){
-      // second week back after a meet: back to the pre-meet level
+    } else if(bl.segStart > 0 && phasesArr[bl.segStart-1]==='taper' && buildsSince(phasesArr, bl.segStart, j) >= 1 && rebuildingAfterMeet(phasesArr, vols, j)){
+      // Coach decision (Dec 2026): from the second week back, up to POST_MEET_WEEK2_RISE a week
+      // until back at the pre-meet level (never above it).
+      // Swimmers keep their fitness through a 2-3 week taper (Mujika, Padilla & Pyne 2002;
+      // Hickson et al. 1982), so the rebuild is about racing fatigue and shoulder load, not
+      // lost fitness. These two weeks skip the normal step cap on purpose.
       let t = bl.segStart-1; while(t>=0 && phasesArr[t]==='taper') t--;
-      base = lb;
-      cur = Math.max(lb, t>=0 ? vols[t] : lb);
+      const pre = t>=0 ? vols[t] : lb;
+      base = null;
+      // each week after that: +25% until back at the pre-meet level (distance: week 3 back; sprinters' deeper taper: week 4)
+      cur = Math.max(lb, Math.min(pre, lb*(1+POST_MEET_WEEK2_RISE)));
     } else {
       base = lb;
       cur = lb + (phasesArr[j-1]==='down' ? shareBack : share)*(top - lb);
@@ -2234,11 +2247,17 @@ function recountDownWeeksAfter(phasesArr, idx, segEnd){
     sinceDown++;
     const taperWithinTwo = ((j+1 < phasesArr.length) && phasesArr[j+1]==='taper') || ((j+2 < phasesArr.length) && phasesArr[j+2]==='taper');
     const freq = downFreqAt(Math.max(weeks[j].volume, weeks[j-1] ? weeks[j-1].volume : 0), settings.peakVolume, baseFreq);
+    if(rebuildingAfterMeet(phasesArr, weeks.map(w=>w.volume), j)){
+      sinceDown = 0;
+      phasesArr[j] = (meetMap[j] && meetMode(meetMap[j])==='rest') ? 'down' : 'build';
+      weeks[j].phase = phasesArr[j];
+      continue;
+    }
     if(meetMap[j]){ // listed meet: SURGE's call (or the coach's)
       if(meetCall(phasesArr, j, sinceDown, freq, meetMode(meetMap[j])).rest){ phasesArr[j]='down'; sinceDown = 0; }
       else phasesArr[j]='build';
     }
-    else if(sinceDown >= freq && !taperWithinTwo && !rebuildingAfterMeet(phasesArr, weeks.map(w=>w.volume), j) && !meetTakesNextDown(phasesArr, meetMap, j, sinceDown, freq)){ phasesArr[j]='down'; sinceDown = 0; }
+    else if(sinceDown >= freq && !taperWithinTwo && !meetTakesNextDown(phasesArr, meetMap, j, sinceDown, freq)){ phasesArr[j]='down'; sinceDown = 0; }
     else phasesArr[j]='build';
     weeks[j].phase = phasesArr[j];
   }
@@ -2396,6 +2415,12 @@ function meetCallsForPlan(){
       return;
     }
     since++;
+    if(rebuildingAfterMeet(phasesArr, weeks.map(x=>x.volume), i)){
+      since = 0;
+      if(map[i]){ const own = meetMode(map[i])==='rest'; out.push({i, kind: own?'rest':'through', why: own ? 'Your call: down week' : 'Climbing back after a meet: swim through', warn: own ? 'SURGE would swim through: climbing back after a meet' : ''}); }
+      if(w.phase==='down') since = 0;
+      return;
+    }
     if(map[i]){
       const freq = downFreqAt(Math.max(w.volume, i>0?weeks[i-1].volume:0), settings.peakVolume, baseFreq);
       const c = meetCall(phasesArr, i, since, freq, meetMode(map[i]));

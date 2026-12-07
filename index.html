@@ -161,6 +161,22 @@
   #ns-table td.ns-up{font-weight:700;}
   #ns-table td .ns-sub{display:block;font-size:11px;color:var(--text-dim);font-weight:400;}
   #ns-table tr.ns-taper td{opacity:.55;}
+  input[type=date]{width:100%;background:var(--panel-alt);border:1px solid var(--border);color:var(--text);font-family:'IBM Plex Mono',monospace;font-size:14px;padding:8px 10px;border-radius:7px;color-scheme:dark;}
+  .meets-box{border-top:1px solid var(--border);margin-top:6px;padding-top:12px;margin-bottom:12px;}
+  .meets-box h3{font-family:'Bebas Neue',sans-serif;font-size:17px;letter-spacing:1px;color:var(--accent);margin:0 0 4px;}
+  #meet-table{width:100%;min-width:0;}
+  #meet-table th,#meet-table td{text-align:left;vertical-align:top;white-space:normal;}
+  #meet-table td:nth-child(3){min-width:220px;}
+  #meet-table td:nth-child(2){white-space:nowrap;}
+  #meet-table td .ns-sub{display:block;font-size:11px;color:var(--text-dim);font-weight:400;}
+  .meet-call{font-weight:700;white-space:nowrap;}
+  .meet-call.rest{color:var(--green);}
+  .meet-call.through{color:var(--accent-blue);}
+  .meet-call.taper{color:var(--z-sp3);}
+  .meet-warn{display:block;color:var(--caution);font-size:11px;margin-top:3px;}
+  #meet-table select{font-size:12px;padding:3px 4px;width:auto;min-width:124px;}
+  #meet-table button{padding:2px 8px;font-size:12px;}
+  .meet-badge{display:inline-block;margin-left:6px;font-size:9px;font-weight:700;letter-spacing:0.4px;color:var(--accent);background:rgba(200,16,46,0.16);border-radius:10px;padding:1px 6px;vertical-align:middle;}
   .table-legend .sw-actual{width:14px;height:10px;border-radius:3px;border:2px solid var(--accent-blue);display:inline-block;}
 
   .empty-state{color:var(--text-dim);font-size:13px;text-align:center;padding:30px 10px;}
@@ -242,6 +258,24 @@
       </div>
       <div class="hint" id="comp-weeks-preview" style="margin-top:-8px;"></div>
       <div class="caution-msg" id="segment-warning"></div>
+    </div>
+    <div class="meets-box" id="meets-box">
+      <h3>Season Meets</h3>
+      <div class="hint">List every meet you plan to swim, big or small. SURGE says which ones get a down week and which ones to swim through, and builds that into the plan. Comp 1, Comp 2 and the main meet keep their own tapers.</div>
+      <div class="row">
+        <div class="field"><label for="mt-date">Meet Date</label><input type="date" id="mt-date"></div>
+        <div class="field"><label for="mt-name">Meet Name</label><input type="text" id="mt-name" maxlength="60" placeholder="e.g. Winter Invite" autocomplete="off"></div>
+        <div class="field"><label for="mt-rest">Rest</label>
+          <select id="mt-rest"><option value="auto">SURGE recommends</option><option value="rest">Down week</option><option value="through">Swim through</option></select></div>
+        <div class="field" style="display:flex;align-items:flex-end;"><button type="button" class="secondary" id="mt-add-btn" style="width:100%;">Add Meet</button></div>
+      </div>
+      <div class="status-msg" id="mt-status"></div>
+      <div class="table-wrap" id="meet-wrap" style="display:none;">
+        <table id="meet-table">
+          <thead><tr><th>Meet</th><th>Week</th><th>SURGE Call</th><th>Rest</th><th></th></tr></thead>
+          <tbody id="meet-body"></tbody>
+        </table>
+      </div>
     </div>
     <div class="row">
       <div class="field">
@@ -1133,6 +1167,7 @@ function assignPhases(numWeeks, downFreq, weeksToComp1, weeksToComp2, miniTaperW
   // recovery period. If the cadence would place one there, skip it - the taper's own
   // reset means nothing about the overall down-week rhythm is lost by skipping it.
   let sinceDown = 0;
+  const meetMap = meetIdxMap(numWeeks);
   for(let i=0;i<numWeeks;i++){
     if(phases[i]==='taper'){ sinceDown = 0; continue; }
     sinceDown++;
@@ -1142,7 +1177,11 @@ function assignPhases(numWeeks, downFreq, weeksToComp1, weeksToComp2, miniTaperW
     // holding their heaviest steady load in the weeks right before the taper.
     const taperWithinTwo = ((i+1 < numWeeks) && phases[i+1]==='taper') || ((i+2 < numWeeks) && phases[i+2]==='taper');
     const freqHere = volumeHint ? downFreqAt(Math.max(volumeHint[i]||0, i>0 ? (volumeHint[i-1]||0) : 0), peakHint, downFreq) : downFreq;
-    if(sinceDown >= freqHere && !taperWithinTwo){ phases[i]='down'; sinceDown = 0; }
+    if(meetMap[i]){ // a listed meet: SURGE's call (or the coach's) replaces the regular cadence this week
+      if(meetCall(phases, i, sinceDown, freqHere, meetMode(meetMap[i])).rest){ phases[i]='down'; sinceDown = 0; }
+      continue;
+    }
+    if(sinceDown >= freqHere && !taperWithinTwo && !meetTakesNextDown(phases, meetMap, i, sinceDown, freqHere)){ phases[i]='down'; sinceDown = 0; }
   }
   // Reported back to generatePlan so a competition that couldn't be fit is flagged
   // to the coach instead of silently dropped.
@@ -1635,8 +1674,8 @@ function generatePlan(){
   // than the app silently re-applying the progression formula a second time.
   // The entered peak is the SEASON peak (blocks and waves, see planBlocks);
   // suggestVolumes places each earlier meet's peak on the season line.
-  const keepNSets = settings.nSets || [];
-  settings = {numWeeks, startDate:startVal, peakVolume:peak, age, sex, eventType, level, prevPeak, quadPosition, weeksToComp1, weeksToComp2, miniTaperDays, comp1Date:comp1DateIso, comp2Date:comp2DateIso, mainMeetDate:mainMeetDateIso, mainTaperDays, nSets:keepNSets};
+  const keepNSets = settings.nSets || [], keepMeets = settings.meets || [];
+  settings = {numWeeks, startDate:startVal, peakVolume:peak, age, sex, eventType, level, prevPeak, quadPosition, weeksToComp1, weeksToComp2, miniTaperDays, comp1Date:comp1DateIso, comp2Date:comp2DateIso, mainMeetDate:mainMeetDateIso, mainTaperDays, nSets:keepNSets, meets:keepMeets};
   // Down weeks come sooner at high volume (see downFreqAt), which depends on the
   // volumes, which depend on where the down weeks are - so settle it in a few passes.
   let phases = assignPhases(numWeeks, downFreq, weeksToComp1, weeksToComp2, miniTaperWeeks, mainTaperWeeks);
@@ -1737,10 +1776,11 @@ function exportCSV(){
   const basePct = blendedZonePct(settings.eventType, settings.age, settings.sex);
   const nsets = (settings.nSets||[]).filter(ns=> weeks.some(w=>w.weekNum===ns.startWeek));
   const nscheds = nsets.map(nsSchedule);
-  const header = ['Week','Date','Phase','Total (yd)', ...ZONES.map(z=>z.key+' ('+z.label+')'), ...nsets.map(ns=>'N Set: '+nsLabel(ns))];
+  const header = ['Week','Date','Phase','Total (yd)', ...ZONES.map(z=>z.key+' ('+z.label+')'), ...nsets.map(ns=>'N Set: '+nsLabel(ns)), 'Meets'];
   const totals = {}; ZONES.forEach(z=> totals[z.key]=0);
   let grand = 0;
 
+  const expMeets = meetIdxMap(weeks.length);
   const dataRows = weeks.map((w,i)=>{
     const pct = fullZonePctForWeek(w, basePct, i);
     const zoneVals = ZONES.map(z=>{
@@ -1750,7 +1790,7 @@ function exportCSV(){
     });
     grand += w.volume;
     const phaseLabel = w.phase==='down' ? 'Down' : w.phase==='taper' ? taperLabelFor(i, true) : (w.raceSpecific ? 'Race-specific' : 'Build');
-    return [w.weekNum, w.date, phaseLabel, w.volume, ...zoneVals, ...nscheds.map((sc,c)=> sc[i] ? (sc[i].n===null ? 'None (meet week)' : sc[i].n+' x '+nsets[c].dist) : '')];
+    return [w.weekNum, w.date, phaseLabel, w.volume, ...zoneVals, ...nscheds.map((sc,c)=> sc[i] ? (sc[i].n===null ? 'None (meet week)' : sc[i].n+' x '+nsets[c].dist) : ''), (expMeets[i]||[]).map(m=>m.name).join(', ')];
   });
   const totalRow = ['Total','','', grand, ...ZONES.map(z=>totals[z.key])];
 
@@ -2044,6 +2084,7 @@ function renderZoneTable(){
   const totals = {}; ZONES.forEach(z=> totals[z.key]=0);
   let grandTotal = 0;
 
+  const meetMap = meetIdxMap(weeks.length);
   body.innerHTML = weeks.map((w,i)=>{
     const pct = fullZonePctForWeek(w, basePct, i);
     const cells = ZONES.map(z=>{
@@ -2058,7 +2099,8 @@ function renderZoneTable(){
       ? `<span class="race-badge" title="Keep at least 80% of normal sessions this week, each one shorter.">${raceBadgeText}</span>`
       : `<select class="phase-sel${w.phase==='down'?' is-down':''}" data-idx="${i}" aria-label="Week ${w.weekNum} type"><option value="build"${w.phase==='build'?' selected':''}>Build</option><option value="down"${w.phase==='down'?' selected':''}>Down</option></select>`;
     const actualAttr = w.actual ? ' is-actual" title="Logged actual volume' : '';
-    return `<tr${rowClass}><td>${w.weekNum}${badge}</td><td>${fmtDate(w.date)}</td><td><input type="number" class="vol-edit${actualAttr}" data-idx="${i}" value="${w.volume}" min="0" step="50"></td>${cells}</tr>`;
+    const mts = meetMap[i], meetBadge = mts ? `<span class="meet-badge" title="${xmlEscape(mts.map(m=>m.name).join(', '))}">Meet</span>` : '';
+    return `<tr${rowClass}><td>${w.weekNum}${badge}</td><td>${fmtDate(w.date)}${meetBadge}</td><td><input type="number" class="vol-edit${actualAttr}" data-idx="${i}" value="${w.volume}" min="0" step="50"></td>${cells}</tr>`;
   }).join('');
 
   foot.innerHTML = '<td>Total</td><td></td>' + `<td>${grandTotal.toLocaleString()}</td>` + ZONES.map(z=>`<td>${totals[z.key].toLocaleString()}</td>`).join('');
@@ -2088,6 +2130,8 @@ function renderZoneTable(){
   body.querySelectorAll('.phase-sel').forEach(sel=>{
     sel.addEventListener('change', (e)=>{
       const idx = Number(e.target.dataset.idx);
+      const mts = meetIdxMap(weeks.length)[idx];
+      if(mts) mts.forEach(m=>{ m.rest = e.target.value==='down' ? 'rest' : 'through'; });
       setWeekPhase(idx, e.target.value);
       lastEditNote = `Week ${idx+1} set to ${e.target.value==='down'?'Down':'Build'}. The weeks after it were re-planned, with the next down week counted from here.`;
       afterEdit();
@@ -2154,7 +2198,7 @@ function setWeekPhase(idx, newPhase){
    rules as plan generation: every downFreq-th week, never within two weeks of a taper,
    count restarting at the last down week or taper. */
 function recountDownWeeksAfter(phasesArr, idx, segEnd){
-  const baseFreq = downFreqForAge(settings.age);
+  const baseFreq = downFreqForAge(settings.age), meetMap = meetIdxMap(phasesArr.length);
   let sinceDown = 0;
   for(let j=idx;j>=0;j--){
     if(phasesArr[j]==='down' || phasesArr[j]==='taper') break;
@@ -2168,7 +2212,11 @@ function recountDownWeeksAfter(phasesArr, idx, segEnd){
     sinceDown++;
     const taperWithinTwo = ((j+1 < phasesArr.length) && phasesArr[j+1]==='taper') || ((j+2 < phasesArr.length) && phasesArr[j+2]==='taper');
     const freq = downFreqAt(Math.max(weeks[j].volume, weeks[j-1] ? weeks[j-1].volume : 0), settings.peakVolume, baseFreq);
-    if(sinceDown >= freq && !taperWithinTwo){ phasesArr[j]='down'; sinceDown = 0; }
+    if(meetMap[j]){ // listed meet: SURGE's call (or the coach's)
+      if(meetCall(phasesArr, j, sinceDown, freq, meetMode(meetMap[j])).rest){ phasesArr[j]='down'; sinceDown = 0; }
+      else phasesArr[j]='build';
+    }
+    else if(sinceDown >= freq && !taperWithinTwo && !meetTakesNextDown(phasesArr, meetMap, j, sinceDown, freq)){ phasesArr[j]='down'; sinceDown = 0; }
     else phasesArr[j]='build';
     weeks[j].phase = phasesArr[j];
   }
@@ -2252,8 +2300,160 @@ function renderAll(){
   renderSnapshot();
   renderZoneTable();
   renderNSets();
+  renderMeets();
   if(document.getElementById('chart-wrap').classList.contains('open')) renderChart();
 }
+
+/* ---------- SEASON MEETS (coach request, Dec 2026) ----------
+   The coach lists every meet he plans to swim. Comp 1, Comp 2 and the main meet keep their
+   own tapers; every other meet gets a call from SURGE, built into the plan:
+   - 3 weeks or less before a taper: swim through. The best tapers came after a hard final
+     block (Thomas, Mujika & Busso 2008; Hellard et al. 2013), and a prep meet about 3 weeks
+     before the main meet often became the season best instead (Hellard et al. 2013).
+   - Rested 1 or 2 weeks ago (a down week or a taper): swim through, so rest doesn't stack.
+   - Otherwise: the down week moves onto the meet week and the down-week count restarts
+     there. Short rests of 7 days or less still improved performance (endurance taper
+     meta-analysis, 2023), and Australian Olympians raced a Grand Prix 3-4 weeks before
+     Sydney and still improved 2.2% (Mujika, Padilla & Pyne 2002).
+   The coach can override any meet (Down week / Swim through); SURGE flags overrides that
+   break the rules above. The 20% down-week cut is the same as every other down week. */
+const MEET_THROUGH_BEFORE_TAPER = 2;   // weeks: same as SURGE's "no down week in the last 2 weeks before a taper"
+const MEET_REST_MIN_GAP = 3;           // weeks since the last rest before a meet gets its own
+function meetIdxMap(numWeeks, startIso){
+  const map = {};
+  (settings.meets||[]).slice().sort((a,b)=> a.date<b.date?-1:1).forEach(m=>{
+    const wk = dateToWeekNumber(startIso || settings.startDate, m.date);
+    if(wk>=1 && wk<=numWeeks){ const i = wk-1; (map[i] = map[i] || []).push(m); }
+  });
+  return map;
+}
+function meetMode(list){
+  // two meets in one week: an explicit choice on any of them wins, rest over swim through
+  if(list.some(m=>m.rest==='rest')) return 'rest';
+  if(list.some(m=>m.rest==='through')) return 'through';
+  return 'auto';
+}
+function taperWithin(phasesArr, i, n){ for(let k=1;k<=n;k++){ if(phasesArr[i+k]==='taper') return k; } return 0; }
+// since = weeks since the last down week or taper, counting this week (1 = rested last week).
+function meetCall(phasesArr, i, since, freq, mode){
+  const pl = n => n===1 ? '1 week' : n+' weeks';
+  const taperIn = taperWithin(phasesArr, i, MEET_THROUGH_BEFORE_TAPER);
+  let lastRest = '';
+  if(since < MEET_REST_MIN_GAP){ for(let j=i-1;j>=0 && j>=i-since;j--){ if(phasesArr[j]==='taper'){ lastRest='taper'; break; } if(phasesArr[j]==='down'){ lastRest='down'; break; } } }
+  const ruleThrough = taperIn ? `${pl(taperIn)} before a taper: swim through and keep the last hard block`
+    : lastRest==='taper' ? 'Just off a taper: swim through'
+    : lastRest ? `Down week ${since===1?'last week':pl(since)+' ago'}: swim through so rest doesn't stack`
+    : (taperWithin(phasesArr, i, 3)===3 && since < freq) ? '3 weeks before a taper and no down week due: swim through and keep the last hard block' : '';
+  if(mode==='rest') return {rest:true, kind:'rest', why:'Your call: down week', warn: ruleThrough ? 'SURGE would swim through: '+ruleThrough.split(':')[0].toLowerCase() : ''};
+  if(mode==='through') return {rest:false, kind:'through', why:'Your call: swim through', warn: (since >= freq && !taperIn) ? 'A down week was due here; it moves to next week if there is room' : ''};
+  if(ruleThrough) return {rest:false, kind:'through', why:ruleThrough, warn:''};
+  return {rest:true, kind:'rest', why: since >= freq ? 'Down week was due: it lands on the meet week' : 'Down week lands on the meet week; the next one counts from here', warn:''};
+}
+// The regular down week slides one week later when a listed meet next week will take the rest.
+function meetTakesNextDown(phasesArr, meetMap, i, since, freq){
+  const nx = meetMap[i+1];
+  if(!nx || phasesArr[i+1]==='taper') return false;
+  const mode = meetMode(nx);
+  if(mode==='through') return false;
+  return mode==='rest' || meetCall(phasesArr, i+1, since+1, freq, 'auto').rest;
+}
+// The call for every listed meet on the plan as it stands (for the table).
+function meetCallsForPlan(){
+  const out = [];
+  if(!weeks.length) return out;
+  const phasesArr = weeks.map(w=>w.phase), map = meetIdxMap(weeks.length);
+  const baseFreq = downFreqForAge(settings.age);
+  let since = 0;
+  weeks.forEach((w,i)=>{
+    if(w.phase==='taper'){
+      since = 0;
+      if(map[i]){
+        const lbl = taperLabelFor(i,true), nm = (lbl.match(/\((.*)\)/)||[])[1] || 'Main', who = nm==='Main' ? 'the main meet' : nm;
+        out.push({i, kind:'taper', why: lbl.startsWith('Meet week') ? `Same week as ${who}: already rested` : `Inside the ${nm==='Main'?'main':nm} taper: race it rested, no change`, warn:''});
+      }
+      return;
+    }
+    since++;
+    if(map[i]){
+      const freq = downFreqAt(Math.max(w.volume, i>0?weeks[i-1].volume:0), settings.peakVolume, baseFreq);
+      const c = meetCall(phasesArr, i, since, freq, meetMode(map[i]));
+      if(w.actual) c.why = `Logged as ${w.phase==='down'?'a down week':'a build week'}`;
+      out.push(Object.assign({i}, c));
+    }
+    if(w.phase==='down') since = 0;
+  });
+  return out;
+}
+function renderMeets(){
+  const list = (settings.meets||[]).slice().sort((a,b)=> a.date<b.date?-1:1);
+  const wrap = document.getElementById('meet-wrap'), body = document.getElementById('meet-body');
+  wrap.style.display = list.length ? '' : 'none';
+  if(!list.length){ body.innerHTML = ''; return; }
+  const calls = meetCallsForPlan(), map = weeks.length ? meetIdxMap(weeks.length) : {};
+  const idxOf = m => { for(const k in map){ if(map[k].includes(m)) return +k; } return -1; };
+  body.innerHTML = list.map(m=>{
+    const i = idxOf(m), c = calls.find(x=>x.i===i);
+    const when = i>=0 ? `Wk ${weeks[i].weekNum}` : '';
+    let call;
+    if(!weeks.length) call = '<span class="ns-sub">Generate the plan to see SURGE\'s call</span>';
+    else if(i<0) call = '<span class="meet-call">Outside this season</span>';
+    else {
+      const label = c.kind==='taper' ? 'Taper' : c.kind==='rest' ? 'Down week' : 'Swim through';
+      call = `<span class="meet-call ${c.kind}">${label}</span><span class="ns-sub">${xmlEscape(c.why)}</span>${c.warn?`<span class="meet-warn">${xmlEscape(c.warn)}</span>`:''}`;
+    }
+    const sel = `<select data-meet="${m.id}" aria-label="Rest for ${xmlEscape(m.name)}">${[['auto','SURGE pick'],['rest','Down week'],['through','Swim through']].map(([v,t])=>`<option value="${v}"${m.rest===v?' selected':''}>${t}</option>`).join('')}</select>`;
+    return `<tr><td>${xmlEscape(m.name)}<span class="ns-sub">${formatDateDisplay(m.date)}</span></td><td>${when}</td><td>${call}</td><td>${sel}</td><td><button class="secondary" data-meet-del="${m.id}">Remove</button></td></tr>`;
+  }).join('');
+  body.querySelectorAll('select[data-meet]').forEach(sel=> sel.addEventListener('change', e=>{
+    const m = (settings.meets||[]).find(x=>String(x.id)===e.target.dataset.meet); if(!m) return;
+    m.rest = e.target.value; meetsChanged(`${m.name}: ${e.target.selectedOptions[0].text}.`);
+  }));
+  body.querySelectorAll('button[data-meet-del]').forEach(b=> b.addEventListener('click', e=>{
+    const id = e.target.dataset.meetDel, m = (settings.meets||[]).find(x=>String(x.id)===id);
+    settings.meets = (settings.meets||[]).filter(x=>String(x.id)!==id);
+    meetsChanged(m ? `Removed ${m.name}.` : '');
+  }));
+}
+// Re-plan after the meet list changes. With no logged weeks the plan is regenerated from
+// the same inputs; with logged weeks, only the planned weeks after the last logged week in
+// each build stretch are re-planned, so nothing logged changes.
+function meetsChanged(msg){
+  const st = document.getElementById('mt-status');
+  if(weeks.length){
+    if(!weeks.some(w=>w.actual)){ generatePlan(); }
+    else {
+      const phasesArr = weeks.map(w=>w.phase), vols = weeks.map(w=>w.volume);
+      const tbs = findTaperBlocks(phasesArr);
+      findBuildSegments(phasesArr).forEach(seg=>{
+        let L = -1; for(let j=seg.start;j<seg.end;j++) if(weeks[j].actual) L = j;
+        if(L === seg.end-1) return;
+        const from = L>=0 ? L : seg.start-1;
+        recountDownWeeksAfter(phasesArr, from, seg.end);
+        weeks.forEach((w,i)=>{ vols[i] = w.volume; });
+        fillWaveWeeks(phasesArr, vols, from+1, seg.end, settings.peakVolume, settings.age, true);
+        const nt = tbs.find(tb=> tb.start===seg.end);
+        if(nt && !weeks.slice(nt.start, nt.end).some(w=>w.actual)){
+          const isMain = nt === tbs[tbs.length-1], sec = isMain ? null : secondaryTaperFor(nt, phasesArr);
+          const fr = taperFracs(settings.eventType, settings.age, settings.sex, isMain, sec ? sec.depth : undefined);
+          taperWeeks(vols, nt, vols[seg.end-1], fr.high, fr.low);
+        }
+        vols.forEach((v,i)=>{ weeks[i].volume = v; });
+      });
+      savePlan(); renderAll();
+    }
+  } else { savePlan(); renderMeets(); }
+  st.textContent = msg + (weeks.length ? ' The plan was updated.' : ' Generate the plan to see SURGE\'s call for each meet.');
+}
+document.getElementById('mt-add-btn').addEventListener('click', ()=>{
+  const st = document.getElementById('mt-status');
+  const date = document.getElementById('mt-date').value, name = (document.getElementById('mt-name').value||'').trim() || 'Meet';
+  if(!date){ st.textContent = 'Pick the meet date first.'; return; }
+  const ids = (settings.meets||[]).map(m=>m.id);
+  const m = {id: (ids.length ? Math.max(...ids) : 0) + 1, date, name, rest: document.getElementById('mt-rest').value};
+  settings.meets = (settings.meets||[]).concat([m]);
+  document.getElementById('mt-name').value = ''; document.getElementById('mt-rest').value = 'auto';
+  meetsChanged(`Added ${name}.`);
+});
 
 /* ---------- N SETS (coach request, Dec 2026) ----------
    The coach picks a set (distance, stroke, swim/kick/pull, interval), a start week, the

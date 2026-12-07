@@ -233,11 +233,11 @@
         <input type="hidden" id="in-comp2-date">
       </div>
       <div class="field">
-        <label for="in-minitaper">Mini-Taper Length, Days (Comp 1 / 2; meets 12+ weeks before the next get a full 3-week taper)</label>
+        <label for="in-minitaper">Mini-Taper Length, Days (Comp 1 / 2; meets 12+ weeks before the next get a full 3-week taper plus the meet week)</label>
         <input type="number" id="in-minitaper" min="3" max="21" placeholder="e.g. 10" autocomplete="off">
       </div>
       <div class="field">
-        <label for="in-maintaper">Main Taper Length, Days (optional)</label>
+        <label for="in-maintaper">Main Taper Length, Days Before the Meet Week (optional)</label>
         <input type="number" id="in-maintaper" min="5" max="28" placeholder="auto: 14 or 21" autocomplete="off">
       </div>
       <div class="hint" id="comp-weeks-preview" style="margin-top:-8px;"></div>
@@ -439,8 +439,11 @@
 ------------------------------------------------------------------------- */
 const DOWN_FREQ_ADULT = 5;
 const DOWN_CUT_PCT = 20;
-const TAPER_LEN_LONG = 3;
-const TAPER_LEN_SHORT = 2;
+/* Main taper length counts the taper weeks BEFORE the meet week, then adds the meet week
+   (coach decision, Dec 2026): a 3-week taper is 3 weeks before the meet plus the meet week
+   (4 taper rows); a 2-week taper is 2 weeks before plus the meet week (3 rows). */
+const TAPER_LEN_LONG = 3 + 1;
+const TAPER_LEN_SHORT = 2 + 1;
 const TAPER_LEN_THRESHOLD_WEEKS = 20;
 
 /* Multi-competition support: up to 2 secondary/qualifying meets get a short, shallow
@@ -476,7 +479,7 @@ const DEFAULT_MINI_TAPER_DAYS = 10;
      at half the main taper's cut. Hellard et al. 2013 (French national team): 26 of 85
      training periods had their best winter swim at the prep meet ~3 weeks before the main
      meet, i.e. peaked too early, so a meet that close gets only a light rest.
-   - 12 weeks or more: a full taper, 3 weeks (2 taper weeks plus the meet week) as deep as
+   - 12 weeks or more: a full taper, 3 weeks before the meet plus the meet week, as deep as
      the main taper. Mujika et al. 1996: swimmers whose meets were ~15 weeks apart improved
      significantly with each of two full 3-4 week tapers (+2.9%, +3.2%).
    - 6 to 11 weeks: the mini-taper length, with the cut stepping up evenly from half to the
@@ -486,7 +489,7 @@ const DEFAULT_MINI_TAPER_DAYS = 10;
    judgment built on those two studies. */
 const SPACED_LIGHT_MAX_WEEKS = 5;
 const SPACED_FULL_MIN_WEEKS = 12;
-const FULL_SECONDARY_TAPER_WEEKS = 3;
+const FULL_SECONDARY_TAPER_WEEKS = 3 + 1;   // 3 weeks before the meet plus the meet week
 const LIGHT_TAPER_DEPTH = 0.5;
 function secondaryTaper(gapWeeks, miniTaperWeeks){
   if(!(gapWeeks > SPACED_LIGHT_MAX_WEEKS)) return {weeks:miniTaperWeeks, depth:LIGHT_TAPER_DEPTH, kind:'light', gap:gapWeeks};
@@ -1618,7 +1621,7 @@ function generatePlan(){
   const miniTaperWeeks = Math.ceil(miniTaperDays/7);
   const mainTaperDaysRaw = Number(document.getElementById('in-maintaper').value)||0;
   const mainTaperDays = mainTaperDaysRaw ? Math.max(5, Math.min(28, mainTaperDaysRaw)) : 0;
-  const mainTaperWeeks = mainTaperDays ? Math.ceil(mainTaperDays/7) : 0;
+  const mainTaperWeeks = mainTaperDays ? Math.ceil(mainTaperDays/7) + 1 : 0;   // days before the meet week, plus the meet week
   const downFreq = downFreqForAge(age);
 
   // Peak Final intentionally equals Peak 1 by default now, not an independent
@@ -1670,7 +1673,7 @@ function generatePlan(){
   };
   const taperNote = (label, wk, pl, nextLabel) => {
     if(!pl) return;
-    const what = pl.kind==='full' ? `a full ${pl.weeks}-week taper, as deep as the main taper`
+    const what = pl.kind==='full' ? `a full ${pl.weeks-1}-week taper plus the meet week, as deep as the main taper`
       : pl.kind==='light' ? `light rest, a ${pl.weeks}-week mini-taper at half the main taper's cut`
       : `a ${pl.weeks}-week taper at ${Math.round(pl.depth*100)}% of the main taper's cut`;
     notes.push(`${label} (week ${wk}) is ${pl.gap} weeks before ${nextLabel}: ${what}.`);

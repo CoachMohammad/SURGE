@@ -151,6 +151,7 @@
   .vol-edit.is-actual{border:2px solid var(--accent-blue);}
   .phase-sel{margin-left:6px;font-size:10px;font-weight:700;padding:1px 2px;border-radius:6px;background:var(--ink);color:var(--text-dim);border:1px solid var(--border);vertical-align:middle;}
   .phase-sel.is-down{color:var(--green);border-color:var(--green);background:rgba(53,201,124,0.12);}
+  .phase-sel.is-ill{color:var(--caution);border-color:var(--caution);background:rgba(232,163,61,0.12);}
   .edit-note{font-size:12px;color:var(--caution);margin:0 0 8px;display:none;}
   .edit-note.show{display:block;}
   .ns-rec{font-size:12px;color:var(--accent);margin-top:4px;min-height:15px;}
@@ -404,7 +405,7 @@
   <!-- N SETS -->
   <section class="panel" id="ns-panel">
     <h2 class="section-label">4. N Sets</h2>
-    <div class="hint">Pick what the set is for and press Recommend Set, or write your own. SURGE fits the set to this athlete's event, level and weekly zone plan, recommends a starting N and builds the week-to-week schedule. Down weeks run 20% shorter, the first week back after a meet runs at 90% of the set, and tapers keep a short version at the same pace (half, then a third, none in the meet week).</div>
+    <div class="hint">Pick what the set is for and press Recommend Set, or write your own. SURGE fits the set to this athlete's event, level and weekly zone plan, recommends a starting N and builds the week-to-week schedule. Down weeks run 20% shorter, the first week back after a meet runs at 90% of the set, and tapers keep a short version at the same pace: endurance sets go half, then a third; race-pace sets (SP1-SP3) follow their zone's taper yards; none in the meet week.</div>
     <div class="row">
       <div class="field"><label for="ns-zone">What's the Set For?</label>
         <select id="ns-zone">
@@ -479,6 +480,9 @@ const DOWN_CUT_PCT = 20;
 const TAPER_LEN_LONG = 3 + 1;
 const TAPER_LEN_SHORT = 2 + 1;
 const TAPER_LEN_THRESHOLD_WEEKS = 20;
+/* Coach decision (Dec 2026): in long seasons, distance and open water get the shorter main
+   taper (2 weeks before the meet + the meet week); sprint and mid keep 3 + meet week. */
+const SHORT_MAIN_TAPER_EVENTS = ['distance','puredistance'];
 
 /* Multi-competition support: up to 2 secondary/qualifying meets get a short, shallow
    "mini-taper" rather than a second or third full 2-3 week championship taper.
@@ -795,10 +799,31 @@ const POST_MEET_WEEK2_RISE = 0.25;   // second week back: +25% over the first; t
    reaches REBUILD_DONE_FRAC of the last full week before that taper, the down-week count
    starts from zero. Listed meets during the climb swim through unless the coach says rest. */
 const REBUILD_DONE_FRAC = 0.97;
+const REBUILD_MAX_WEEKS = 4;
+/* Illness / missed week (coach decision, Dec 2026). The coach sets a week to Illness in the
+   week menu; it counts as a down week for the down-week count. The planned weeks after it
+   ramp back: ILLNESS_RAMP of the last full week before the illness, then back to that level,
+   then the normal climb. The first week back has no EN3 or faster work. No study gives
+   these percentages; they are the coach's numbers (65 / 85, as Gemini suggested). */
+const ILLNESS_RAMP = [0.65, 0.85];
+function illnessRampStep(phasesArr, vols, j){
+  for(let k=1;k<=ILLNESS_RAMP.length+1;k++){
+    const q = j-k;
+    if(q<0 || phasesArr[q]==='taper') return null;
+    if(weeks[q] && weeks[q].illness){
+      for(let m=q+1;m<j;m++) if(phasesArr[m]!=='build') return null;
+      let p = q-1; while(p>=0 && phasesArr[p]==='down') p--;
+      if(p<0 || phasesArr[p]==='taper') return null;
+      return {step:k, pre: vols[p]};
+    }
+  }
+  return null;
+}   // without this, logged weeks just under the pre-meet level kept SURGE in rebuild all block
 function rebuildingAfterMeet(phasesArr, vols, i){
   if(!vols) return false;
   let s = i; while(s>0 && phasesArr[s-1]!=='taper') s--;
   if(s===0) return false;                       // no taper before this build stretch
+  if(i - s >= REBUILD_MAX_WEEKS) return false;  // coach decision (Dec 2026): the climb back lasts 4 weeks at most
   let t = s-1; while(t>=0 && phasesArr[t]==='taper') t--;
   if(t<0) return false;
   const target = (vols[t]||0) * REBUILD_DONE_FRAC;
@@ -827,8 +852,36 @@ function fullZonePctForWeek(w, basePct, idx){
   } else if(idx !== undefined){
     pct = blockZoneShift(pct, blockProgress(idx), zoneShiftFor(settings.eventType));
     pct = sprintFastCap(pct, w.volume, settings.eventType);
+    if(idx>0 && weeks[idx-1] && weeks[idx-1].illness && weeks[idx] === w){
+      pct = moveFastToEasy(pct, ['EN3','SP1','SP2','SP3'], 1);          // first week back after illness: no EN3+
+    } else {
+      const st = swimThroughWeeks();
+      if(st && st.has(idx)) pct = moveFastToEasy(pct, ['EN3','SP1','SP2'], SWIM_THROUGH_FAST_SHIFT);
+    }
   }
   return pct;
+}
+/* Coach decision (Dec 2026): on a week with a swim-through Season Meet, the racing is extra
+   fast work, so SWIM_THROUGH_FAST_SHIFT of that week's EN3/SP1/SP2 yards move into REC and
+   EN1 (in proportion to their shares). Total volume doesn't change. */
+const SWIM_THROUGH_FAST_SHIFT = 0.25;
+function moveFastToEasy(pct, zones, frac){
+  const out = Object.assign({}, pct);
+  let moved = 0;
+  zones.forEach(z=>{ const m = (out[z]||0)*frac; out[z] = (out[z]||0) - m; moved += m; });
+  const easy = (out.REC||0) + (out.EN1||0);
+  if(easy > 0){ out.REC += moved*(out.REC/easy); out.EN1 += moved*(out.EN1/easy); }
+  else out.EN1 = (out.EN1||0) + moved;
+  return out;
+}
+let _swimThroughCache = {key:'', set:null};
+function swimThroughWeeks(){
+  if(!weeks.length || !(settings.meets||[]).length) return null;
+  const key = JSON.stringify(settings.meets) + '|' + settings.startDate + '|' + weeks.map(w=>w.phase[0]+w.volume).join(',');
+  if(_swimThroughCache.key !== key){
+    _swimThroughCache = {key, set: new Set(meetCallsForPlan().filter(c=>c.kind==='through').map(c=>c.i))};
+  }
+  return _swimThroughCache.set;
 }
 
 /* SPRINT FAST-YARD CAP (coach decision, Dec 2026). With fixed zone shares, a sprinter's
@@ -913,11 +966,11 @@ function blockZoneShift(pct, t, shift){
    kept while volume comes down (Mujika & Padilla 2003; Houmard & Johns 1994; Pyne,
    Mujika & Reilly 2009), and coaches go further (Bowman: never drop volume and
    intensity together; German coaching sources: less volume, more intensity).
-   Example: a taper week at 40% of the pre-taper peak (a 60% cut) keeps 70% of the
-   peak week's fast yards (a 30% cut). REC keeps its normal share; the difference
+   Example: a taper week at 40% of the pre-taper peak (a 60% cut) keeps 80% of the
+   peak week's fast yards (a 20% cut). REC keeps its normal share; the difference
    comes out of EN1 and EN2 in proportion. Replaces the earlier EN2-to-EN1 taper
    shift. */
-const TAPER_FAST_CUT_RATIO = 0.5;
+const TAPER_FAST_CUT_RATIO = 1/3;   // coach decision (Dec 2026): fast yards drop a third as much as volume (was half)
 const FAST_ZONES = ['EN3','SP1','SP2','SP3'];
 function taperZonePct(pct, frac){
   frac = Math.min(1, frac);
@@ -1158,7 +1211,7 @@ function fmtDate(d){ return new Date(d+'T00:00:00').toLocaleDateString(undefined
 function round50(n){ return Math.round(n/50)*50; }
 
 function assignPhases(numWeeks, downFreq, weeksToComp1, weeksToComp2, miniTaperWeeks, mainTaperWeeksOverride, volumeHint, peakHint){
-  const mainTaperLen = mainTaperWeeksOverride ? Math.min(mainTaperWeeksOverride, Math.max(1,numWeeks-2)) : (numWeeks >= TAPER_LEN_THRESHOLD_WEEKS ? TAPER_LEN_LONG : TAPER_LEN_SHORT);
+  const mainTaperLen = mainTaperWeeksOverride ? Math.min(mainTaperWeeksOverride, Math.max(1,numWeeks-2)) : (numWeeks >= TAPER_LEN_THRESHOLD_WEEKS && !SHORT_MAIN_TAPER_EVENTS.includes(settings.eventType) ? TAPER_LEN_LONG : TAPER_LEN_SHORT);
   const phases = new Array(numWeeks).fill('build');
   const mainTaperStart = numWeeks - mainTaperLen;
   for(let i=mainTaperStart;i<numWeeks;i++){ if(i>=0) phases[i]='taper'; }
@@ -1386,7 +1439,13 @@ function fillWaveWeeks(phasesArr, vols, fromIdx, toIdx, seasonPeak, age, skipLog
     const shareBack = gapShare(CURVE_GAP_SHARE_AFTER_DOWN, nb);
     const riseCapPct = youth ? YOUTH_RISE_PCT : (j < OPENING_WEEKS ? OPENING_RISE_PCT : STEP_RISE_PCT);
     let cur, base = null, rebuild = false, rebuildCap = Infinity;
-    if(j===0 || (lb === null && !hitTaper)){
+    const ill = skipLogged ? illnessRampStep(phasesArr, vols, j) : null;
+    if(ill){
+      // Illness return ramp (coach decision, Dec 2026): 65%, then 85% of the last full week
+      // before the illness, then back to that level; the normal climb carries on from there.
+      cur = ill.step <= ILLNESS_RAMP.length ? ill.pre*ILLNESS_RAMP[ill.step-1] : Math.max(lb||0, ill.pre);
+      rebuild = true; rebuildCap = cur;
+    } else if(j===0 || (lb === null && !hitTaper)){
       cur = seasonPeak*OPENING_START_FRAC;
     } else if(lb === null && hitTaper){
       // Coach decision (Sep 2026): after a mid-season meet's taper, rebuild over a
@@ -1506,7 +1565,11 @@ function taperWeeks(vols, tb, fromVolume, highFrac, lowFrac){
   const T = tb.end - tb.start;
   for(let k=0;k<T;k++){
     const t = T>1 ? k/(T-1) : 1;
-    const mult = T>1 ? highFrac - (highFrac-lowFrac)*Math.pow(t,2) : lowFrac;
+    // Coach decision (Dec 2026): front-loaded. Most of the cut comes early and the last
+    // weeks level off (French national team's best tapers: 43, 55, 62% below max load,
+    // Hellard et al. 2013; fast decay beat slow decay, Banister et al. 1999). Same first
+    // and meet-week values as before; the old curve held volume early and dropped late.
+    const mult = T>1 ? lowFrac + (highFrac-lowFrac)*Math.pow(1-t,2) : lowFrac;
     vols[tb.start+k] = round50(fromVolume*mult);
   }
 }
@@ -2157,7 +2220,7 @@ function renderZoneTable(){
   const ageNote = settings.age < blendEnd ? ` (blended toward an aerobic base for age ${settings.age}${settings.sex==='female'?', female timeline':''})` : '';
   const downCount = weeks.filter(w=>w.phase==='down').length;
   const raceCount = weeks.filter(w=>w.raceSpecific).length;
-  hint.textContent = `Zone split: ${profile.label}${ageNote} - ` + ZONES.map(z=> z.key+' '+(basePct[z.key]*100).toFixed(1)+'%').join(' · ') + ` The first ${REENTRY_WEEKS} weeks also start lower on volume, not just intensity mix, to account for a typical off-season break, then ramp back to the normal build curve. As each week is completed, type your real volume into Total (logged weeks get a blue outline). The weeks after it re-plan toward the same peak. If a logged week comes in ${Math.round(AUTO_DOWN_DROP*100)}% or more below your last full week, SURGE marks it as a down week; you can also set any week to Build or Down yourself with the menu next to the week number. Either way, the next down week is counted from there (every ${downFreqForAge(settings.age)}th week), so you never get two down weeks back to back. Edit a peak week and its taper follows. Taper-week edits change only that week. Zone splits recalculate automatically. Edits are saved and hold until you hit Generate Season Plan again.` + (raceCount>0 ? ` Inside each training block the mix shifts: more EN1 early in the block, more SP1-SP3 toward the end, averaging out to the season split above (EN3 stays at its season share).${settings.eventType==='sprint' ? ` For sprinters the late-block rise is half as big, and once a week passes ${Math.round(SPRINT_FAST_CAP_FRAC*100)}% of the season's biggest week its fast yards (EN3 and SP) stop rising; the extra volume goes to EN1 and REC.` : ''} Taper weeks keep more of the fast work: EN3 and SP yards drop half as much as total volume, with the difference coming out of EN1 and EN2. Keep at least 80% of your normal sessions in taper weeks and make each one shorter.` : '');
+  hint.textContent = `Zone split: ${profile.label}${ageNote} - ` + ZONES.map(z=> z.key+' '+(basePct[z.key]*100).toFixed(1)+'%').join(' · ') + ` The first ${REENTRY_WEEKS} weeks also start lower on volume, not just intensity mix, to account for a typical off-season break, then ramp back to the normal build curve. As each week is completed, type your real volume into Total (logged weeks get a blue outline). The weeks after it re-plan toward the same peak. If a logged week comes in ${Math.round(AUTO_DOWN_DROP*100)}% or more below your last full week, SURGE marks it as a down week; you can also set any week to Build or Down yourself with the menu next to the week number. Either way, the next down week is counted from there (every ${downFreqForAge(settings.age)}th week), so you never get two down weeks back to back. Set a week to Illness and the weeks after it ramp back (65%, 85%, then back to normal, no EN3+ the first week). Edit a peak week and its taper follows; a real number in a Comp taper week re-plans the climb back after that meet. Swim-through meet weeks move a quarter of their EN3/SP1/SP2 yards into REC and EN1. Zone splits recalculate automatically. Edits are saved and hold until you hit Generate Season Plan again.` + (raceCount>0 ? ` Inside each training block the mix shifts: more EN1 early in the block, more SP1-SP3 toward the end, averaging out to the season split above (EN3 stays at its season share).${settings.eventType==='sprint' ? ` For sprinters the late-block rise is half as big, and once a week passes ${Math.round(SPRINT_FAST_CAP_FRAC*100)}% of the season's biggest week its fast yards (EN3 and SP) stop rising; the extra volume goes to EN1 and REC.` : ''} Taper weeks keep more of the fast work: EN3 and SP yards drop a third as much as total volume, with the difference coming out of EN1 and EN2. Keep at least 80% of your normal sessions in taper weeks and make each one shorter.` : '');
   document.getElementById('zone-legend-line').innerHTML = [
     downCount>0 ? `<span class="sw"></span> Down week (${downCount} this season)` : '',
     raceCount>0 ? `<span class="sw" style="background:rgba(232,163,61,0.35);border-color:var(--z-sp3);"></span> Taper zone mix (${raceCount} weeks this season)` : '',
@@ -2182,7 +2245,7 @@ function renderZoneTable(){
     const raceBadgeText = w.phase==='taper' ? taperLabelFor(i, true).replace(/ \((Comp \d+|Main)\)/,'') : 'Race';
     const badge = w.phase==='taper'
       ? `<span class="race-badge" title="Keep at least 80% of normal sessions this week, each one shorter.">${raceBadgeText}</span>`
-      : `<select class="phase-sel${w.phase==='down'?' is-down':''}" data-idx="${i}" aria-label="Week ${w.weekNum} type"><option value="build"${w.phase==='build'?' selected':''}>Build</option><option value="down"${w.phase==='down'?' selected':''}>Down</option></select>`;
+      : `<select class="phase-sel${w.illness?' is-ill':(w.phase==='down'?' is-down':'')}" data-idx="${i}" aria-label="Week ${w.weekNum} type"><option value="build"${w.phase==='build'?' selected':''}>Build</option><option value="down"${w.phase==='down'&&!w.illness?' selected':''}>Down</option><option value="illness"${w.illness?' selected':''}>Illness</option></select>`;
     const actualAttr = w.actual ? ' is-actual" title="Logged actual volume' : '';
     const mts = meetMap[i], meetBadge = mts ? `<span class="meet-badge" title="${xmlEscape(mts.map(m=>m.name).join(', '))}">Meet</span>` : '';
     return `<tr${rowClass}><td>${w.weekNum}${badge}</td><td>${fmtDate(w.date)}${meetBadge}</td><td><input type="number" class="vol-edit${actualAttr}" data-idx="${i}" value="${w.volume}" min="0" step="50"></td>${cells}</tr>`;
@@ -2215,10 +2278,17 @@ function renderZoneTable(){
   body.querySelectorAll('.phase-sel').forEach(sel=>{
     sel.addEventListener('change', (e)=>{
       const idx = Number(e.target.dataset.idx);
+      const val = e.target.value;
       const mts = meetIdxMap(weeks.length)[idx];
-      if(mts) mts.forEach(m=>{ m.rest = e.target.value==='down' ? 'rest' : 'through'; });
-      setWeekPhase(idx, e.target.value);
-      lastEditNote = `Week ${idx+1} set to ${e.target.value==='down'?'Down':'Build'}. The weeks after it were re-planned, with the next down week counted from here.`;
+      if(mts) mts.forEach(m=>{ m.rest = val==='build' ? 'through' : 'rest'; });
+      weeks[idx].illness = val==='illness';
+      if(val==='illness'){
+        if(weeks[idx].phase==='down') recalcAfterPeakEdit(idx, weeks[idx].volume); else setWeekPhase(idx, 'down');
+        lastEditNote = `Week ${idx+1} set to Illness. The next weeks ramp back: ${ILLNESS_RAMP.map(f=>Math.round(f*100)+'%').join(', then ')} of the last full week before it, then back to that level. No EN3 or faster work the first week back. The next down week is counted from here.`;
+      } else {
+        if(weeks[idx].phase===val) recalcAfterPeakEdit(idx, weeks[idx].volume); else setWeekPhase(idx, val);
+        lastEditNote = `Week ${idx+1} set to ${val==='down'?'Down':'Build'}. The weeks after it were re-planned, with the next down week counted from here.`;
+      }
       afterEdit();
     });
   });
@@ -2233,7 +2303,7 @@ function renderZoneTable(){
    down-week count restarts from the last down week (so two down weeks never land
    back to back) and the climb resumes from the last full build week toward the
    same peak. */
-const AUTO_DOWN_DROP = 0.15;
+const AUTO_DOWN_DROP = 0.18;   // coach decision (Dec 2026): one missed practice shouldn't mark a whole week Down; a real down week (-20%) still does
 let lastEditNote = '';
 
 function lastBuildBefore(idx){
@@ -2290,7 +2360,7 @@ function recountDownWeeksAfter(phasesArr, idx, segEnd){
     sinceDown++;
   }
   for(let j=idx+1;j<segEnd;j++){
-    if(weeks[j].actual){ // a logged week keeps its own type; the count follows it
+    if(weeks[j].actual || weeks[j].illness){ // a logged or illness week keeps its own type; the count follows it
       if(phasesArr[j]==='down') sinceDown = 0; else sinceDown++;
       continue;
     }
@@ -2607,6 +2677,7 @@ const NS_HOLD_SHARE = 0.2, NS_HOLD_MAX = 3;
      none in the meet week (keep intensity, cut volume; Bosquet et al. 2007). */
 const NS_DOWN_FRAC = 0.8, NS_AFTER_MEET_FRAC = 0.9;
 const NS_TAPER_FRACS = [1/2, 1/3];
+const NS_RACE_PACE_ZONES = ['SP1','SP2','SP3'];
 /* SET RECOMMENDER (coach request, Dec 2026). Ranges from the USA Swimming 7 Energy Zone
    chart (Sr. age group) and Jon Urbanchek's color system; repeat distances lean short for
    sprinters and long for distance swimmers; kick follows the TSM rule (fast kick under 200
@@ -2702,6 +2773,16 @@ function nsSchedule(ns){
     if(w.phase==='taper'){
       const tb = tbs.find(t=> i>=t.start && i<t.end), kk = i - tb.start, T = tb.end - tb.start;
       if(kk === T-1){ out[i] = {n:null, note:'Meet week: none'}; continue; }
+      // Coach decision (Dec 2026): race-pace sets (SP1-SP3) follow their zone's yards, which
+      // drop less than volume in taper; endurance and own sets keep half, then a third.
+      if(NS_RACE_PACE_ZONES.includes(ns.zone) && tb.start > 0){
+        const ref = nsZoneWeekYards(ns.zone, tb.start-1), now = nsZoneWeekYards(ns.zone, i);
+        if(ref > 0){
+          const f = Math.min(1, now/ref);
+          out[i] = {n: Math.max(1, Math.round(level*f)), note: `Taper: ${Math.round(f*100)}% (follows ${ns.zone} yards), same pace`};
+          continue;
+        }
+      }
       const f = NS_TAPER_FRACS[Math.min(kk, NS_TAPER_FRACS.length-1)];
       out[i] = {n: Math.max(1, Math.round(level*f)), note: `Taper: ${kk===0?'half':'a third'}, same pace`};
       continue;
@@ -2803,7 +2884,7 @@ function renderNSets(){
   let rows = '';
   for(let i=lo;i<=hi;i++){
     const w = weeks[i];
-    const phase = w.phase==='taper' ? taperLabelFor(i, true) : (w.phase==='down' ? 'Down' : 'Build');
+    const phase = w.phase==='taper' ? taperLabelFor(i, true) : (w.illness ? 'Illness' : (w.phase==='down' ? 'Down' : 'Build'));
     rows += `<tr class="${w.phase==='taper'?'ns-taper':''}"><td>${nsWeekOption(i)}</td><td>${phase}</td>` + sets.map((ns,c)=>{
       const x = scheds[c][i];
       if(!x) return '<td></td>';
@@ -2862,9 +2943,8 @@ function bridgePublish(){
     localStorage.setItem(BRIDGE_SUMMARY_KEY, JSON.stringify({version:1, updatedAt:new Date().toISOString(), plans}));
   }catch(e){ /* best effort */ }
 }
-// Coach request (Oct 2026): a total sent from the log changes ONLY that week's total volume,
-// and only when it differs. No down-week check and no re-plan of the other weeks. Exception
-// (Dec 2026): a week of a Comp taper re-plans the climb after that meet (replanAfterCompTaper). The week is
+// Coach request: a total sent from the log changes that week's total only when it differs.
+// Dec 2026: it then re-plans the weeks after it like a manual edit (was: that week only). The week is
 // marked as logged (blue outline) so a later re-plan from another edit keeps the real number.
 // Its zone yards follow from the new total, as for any week.
 function bridgeApplyActual(date, yards){
@@ -2872,14 +2952,13 @@ function bridgeApplyActual(date, yards){
   if(idx < 0) return '';
   const v = Math.max(0, Math.round(Number(yards)||0));
   if(weeks[idx].volume === v) return '';
+  // Coach decision (Dec 2026): every Log total re-plans the weeks after it, exactly like
+  // typing the number into the table (auto down-week check included). Logged weeks never change.
   weeks[idx].volume = v;
   weeks[idx].actual = true;
-  if(weeks[idx].phase === 'taper'){
-    const pa = weeks.map(w=>w.phase);
-    if(replanAfterCompTaper(taperBlockOf(idx, pa), pa))
-      return `Week ${idx+1} total set to ${v.toLocaleString()} from the Practice Log. The weeks after the meet were re-planned from it; logged weeks were not changed.`;
-  }
-  return `Week ${idx+1} total set to ${v.toLocaleString()} from the Practice Log. Nothing else in the plan was changed.`;
+  const downNote = autoDetectDownWeek(idx, v);
+  recalcAfterPeakEdit(idx, v);
+  return `Week ${idx+1} total set to ${v.toLocaleString()} from the Practice Log. The planned weeks after it were re-planned; logged weeks were not changed.` + (downNote ? ' ' + downNote : '');
 }
 function bridgeSync(){
   let queue = [];

@@ -364,7 +364,7 @@ nav.tabs button{display:inline-flex;align-items:center;gap:6px}
         <div><strong>Strokes:</strong> free, fr, fs, back, bk, breast, br, fly, fl, butterfly, IM, IMO, prime, stroke, spec, NF, choice (counted as Fr).</div>
         <div><strong>Types:</strong> sw, swim, dr, drill, kk, kick, 200k, pull, 200p, pads, paddles, buoy, band, Fins/Pads.</div>
         <div><strong>Dolphin kick:</strong> dolphin, fly kick, UW, UWDK, underwater, streamline kick.</div>
-        <div><strong>Resistance / power:</strong> chutes, shoots, parachutes, drag socks, socks, towers, buckets, tethers, stretch cords.</div>
+        <div><strong>Resistance / power:</strong> chutes, shoots, parachutes, drag socks, socks, towers, buckets, tethers, stretch cords. Resisted reps of 25 and under count as SP3 (resisted max efforts), kick and pull included and even with more than 8 of them, unless you write a zone, color or pace.</div>
         <div><strong>Zones:</strong> REC, EN1, EN2, EN3, SP1, SP2, SP3; white (REC), pink (EN1), red (EN2), blue (EN2 on 100s and up, EN3 on 75s and down), purple (EN3, or SP1 on 75s and down), green (SP2); WU, warm-up, WD, CD, cool-down, easy, social (REC); aerobic, steady, smooth, drill, DPS (EN1); threshold, CSS, mile pace, think mile (EN2); VO2, 400 or 500 pace (EN3); 200 pace (SP1); 100 pace (SP2); fast, max, sprint, all out, AFAP, burst (set from the distance); All Out, Max Effort, Best Effort, Race and Race Pace on 50s to 150s are SP2, and so is any fast 50 to 150 with a work to rest ratio of 1:2 or more rest (from the interval, or RI / rest when written); more than 8 x 25 fast with that much rest is SP2, other fast 25s SP3; an event pace like 1500 race pace keeps its own zone; bld, build, des, descend (marked Check).</div>
         <div><strong>Patterns:</strong> rounds (2x over indented lines, 3 x [note], 3x through ... by round, START SET / END SET), 100 Fr, 200 IM repeating to the set distance, 75kk/25sw, (25 kick, 75 swim), Odd = dr, Even = sw, fly/back, 6 strokes fast, first 15 fast, 9 x 50 - drill, kick, swim, 6 x 100 - 3 easy 3 fast. Rest lines like 1:00 and running totals like 1500 m 5:25 pm are skipped.</div>
         <div><strong>Pace notes:</strong> a pace note sets the zone of a fast swim set: [think mile], [think 1000], 800 pace are EN2; [think 500], 400 pace EN3; [think p-], p200, 200 pace SP1; 100 and 50 pace SP2. Fast 100s with no pace note are EN3.</div>
@@ -749,8 +749,18 @@ function typeOf(s){
   const k=TYPE_RX.some(([re,v])=>v==="kick"&&re.test(s)), p=TYPE_RX.some(([re,v])=>v==="pull"&&re.test(s));
   return {v:b.val,flag:k&&p?"Kick and pull in one line, counted as "+b.val:""};
 }
-const RESIST_RX=/\b(resgear|chutes?|shoots?|parachutes?|drag[\s-]?socks?|socks?|sox|power[\s-]?towers?|towers?|buckets?|tethers?|tethered|stretch[\s-]?cords?|cords|resisted|resistance|drag[\s-]?suits?|power[\s-]?rack|bungees?)\b/;
-const FAST_RX=/\b(fast|faster|max|max effort|best effort|sprint|sprints|all[\s-]?out|afap|race[\s-]?pace|race|rp|dive|dives|power|chutes?|shoots?|parachutes?|socks?|sox|resisted|resistance|towers?|buckets?|tethers?|tethered|speed|hard|burst|bursts)\b/;
+const RESIST_RX=/\b(resgear|chutes?|shoots?|parachutes?|drag[\s-]?socks?|drag[\s-]?sox|socks?|sox|power[\s-]?towers?|towers?|buckets?|tethers?|tethered|stretch[\s-]?cords?|cords|resisted|resistance|drag[\s-]?suits?|power[\s-]?rack|bungees?)\b/;
+const FAST_RX=/\b(fast|faster|max|max effort|best effort|sprint|sprints|all[\s-]?out|afap|race[\s-]?pace|race|rp|dive|dives|power|chutes?|shoots?|parachutes?|socks?|sox|drag[\s-]?sox|resisted|resistance|towers?|buckets?|tethers?|tethered|speed|hard|burst|bursts)\b/;
+// Resisted max efforts (Dec 12, 2026): resisted reps of 25 or less (chutes, socks, towers, buckets, tethers, cords)
+// count as SP3, kick and pull included, and even with more than 8 of them. A zone, color or pace the coach wrote stays.
+const RESIST_SP3_FLAG="Resisted max effort, counted as SP3";
+function resistSP3(x,line){
+  const t=String(line||"").toLowerCase(), d=num(x.dist);
+  if(!x.resist||!(d>0&&d<=25)||!/^(EN2|EN3|SP1|SP2)$/.test(x.zone)) return false;
+  if(EXPLICIT_Z.test(stripNotes(t))||EXPLICIT_Z.test(noteHint(t))||paceZone(t)) return false;
+  const keep=String(x.flag||"").split(/\.\s+/).filter(f=>f&&!/counted as|^Fast or hard set|^Max Effort on 25s/.test(f));
+  x.zone="SP3"; x.flag=[RESIST_SP3_FLAG].concat(keep).join(". "); return true;
+}
 function zoneOf(s,dist){
   if(!s) return null;
   let m=/\b(en|sp)\s*-?\s*([1-3])\b/.exec(s); if(m) return {v:(m[1]+m[2]).toUpperCase()};
@@ -1209,6 +1219,7 @@ function parseWorkoutCore(text){
       if(z&&!z.v){ if(bz&&bz.v) z=bz; else { flags.push(z.flag); z=null; } }
       if(!z&&bz&&bz.v&&!(calmRest&&bz.flag)) z=bz;
       for(const h of hs.concat(notes?[notes]:[])){ if(z) break; const zz=zoneOf(h,dist); if(zz&&zz.v&&!(calmRest&&zz.flag)) z=zz; }
+      const fastZ=!!(z&&z.flag&&/^Fast or hard set/.test(z.flag)); // zone came from fast or gear words, not a zone the coach wrote
       // the coach's rule for fast kick and fast pull (heart rate doesn't go as high and comes down fast):
       // under 200 is EN2, 200 and up is EN3, and with fins (or fins and pads) it's EN3. Only when "fast" set the zone, not a zone, color or pace.
       if(z&&z.flag&&/^Fast or hard set/.test(z.flag)&&(ty.v==="kick"||ty.v==="pull")&&!(dist<=25&&EFFORT_RX.test(seg+" "+L+" "+B))){
@@ -1236,7 +1247,9 @@ function parseWorkoutCore(text){
       const dolphin=ty.v==="kick"&&(st.v==="Fly"||/\b(dolphin|dol|dk|uwdk|udk|underwater|uw|fly kick|fly kk|fishtail|streamline kick)\b/.test(ctx));
       const armsOnly=ty.v==="pull"&&!/\bfins?\b/.test(ctx)&&/\b(pull|pulls|pulling|pl|buoy|band|strap|pb)\b|\b\d+\s?p\b/.test(ctx);
       const resist=RESIST_RX.test(ctx);
-      res.push({reps,dist,stroke:st.v,type:ty.v,zone:z.v,flag:[...new Set(flags)].join(". "),src,dolphin,armsOnly,resist});
+      const row={reps,dist,stroke:st.v,type:ty.v,zone:z.v,flag:[...new Set(flags)].join(". "),src,dolphin,armsOnly,resist};
+      if(fastZ) resistSP3(row,seg+" "+B);
+      res.push(row);
     };
     // "3 x (100 IM + 2x50 back)"
     const par=/^(\d{1,2})\s*[x×]\s*[({](.*)[)}](.*)$/.exec(main);
@@ -1561,7 +1574,7 @@ hasPhoto&&!text
 "- Strokes: Fr, Bk, Br, Fly, IM (IM or IM order), Prime. Never put IM yards under Fr. Prime is the athlete's best non-free stroke; use it only when the workout says stroke, prime, best stroke or specialty. "+prime+" Choice counts as Fr with a flag.",
 "- pull = any pulling or paddle work (pads, buoy, band, Fins/Pads). kick = any kicking, including underwater dolphin kick (stroke Fly). Drill counts as swim.",
 "- When only part of a rep is fast ('6 strokes fast', 'first 15 fast'), split it: the fast part is a short SP3 piece (about 1.1 per stroke, so 6 strokes is about 7) and the rest of the rep goes in its own zone.",
-"- Zones (Urbanchek color system): REC = warm-up, cool-down, easy, recovery (White). EN1 = aerobic base, steady, drill and technique (Pink). EN2 = threshold, CSS, mile or 1650 pace, 'think mile' (Red/Blue). EN3 = VO2max, 400/500 race pace, hard 1-4 minute repeats on short rest (Purple). SP1 = lactate tolerance, 200 race pace, 75-150 fast with rest equal to or longer than the swim. SP2 = lactate production, 100 race pace or faster, 50-100 near max with long rest (Green). SP3 = pure speed, 10-25 (50 at most) all out with full recovery, dives, resisted sprints. Words like fast or max with no pace given: 25 or less SP3, 50 SP2, 75-150 SP1, 175-300 EN3, longer EN2. When nothing names the zone, use the heading (warm-up and cool-down are REC), else EN1, and add a flag.",
+"- Zones (Urbanchek color system): REC = warm-up, cool-down, easy, recovery (White). EN1 = aerobic base, steady, drill and technique (Pink). EN2 = threshold, CSS, mile or 1650 pace, 'think mile' (Red/Blue). EN3 = VO2max, 400/500 race pace, hard 1-4 minute repeats on short rest (Purple). SP1 = lactate tolerance, 200 race pace, 75-150 fast with rest equal to or longer than the swim. SP2 = lactate production, 100 race pace or faster, 50-100 near max with long rest (Green). SP3 = pure speed, 10-25 (50 at most) all out with full recovery, dives, resisted sprints; any resisted rep of 25 or less (chute, socks, tower, bucket, tether, cord) is SP3, kick and pull included, unless a zone or color is written. Words like fast or max with no pace given: 25 or less SP3, 50 SP2, 75-150 SP1, 175-300 EN3, longer EN2. When nothing names the zone, use the heading (warm-up and cool-down are REC), else EN1, and add a flag.",
 "- Commit text: lines are '<reps>x<dist> @<interval> <description>'. Indented lines under '2x' repeat; rounds can be nested. Right-hand columns like '1500 m 5:25 pm' are running totals and lines like '1:00' or '1:00 Hydrate' are rest: never count them. [brackets] are notes. Abbreviations: sw swim, kk kick, dr drill, bld build, des descend, BE breathe every, IMO IM order, WU warm-up, WD warm-down, Rnd round, 200k kick, 200p pull, 400s swim.",
 glossForClaude(),
 "- Keep distances in the workout's own unit (25 or 50 Meters is SCM or LCM, Yards is SCY). Use the header date and am/pm.",
@@ -1580,7 +1593,8 @@ function cleanAI(arr){
     const zone=ZONES.includes(String(x.zone).toUpperCase())?String(x.zone).toUpperCase():"EN1";
     let flag=typeof x.flag==="string"?x.flag.slice(0,140):"";
     if(stroke!==x.stroke||zone!==String(x.zone).toUpperCase()) flag=flag||"Check stroke and zone";
-    out.push({reps,dist,stroke,type,zone,flag,src:typeof x.line==="string"?x.line.slice(0,200):"",dolphin:type==="kick"&&(x.dolphin===true||stroke==="Fly"),armsOnly:type==="pull"&&x.arms_only===true,resist:x.resist===true||RESIST_RX.test(String(x.line||"").toLowerCase())});
+    const row={reps,dist,stroke,type,zone,flag,src:typeof x.line==="string"?x.line.slice(0,200):"",dolphin:type==="kick"&&(x.dolphin===true||stroke==="Fly"),armsOnly:type==="pull"&&x.arms_only===true,resist:x.resist===true||RESIST_RX.test(String(x.line||"").toLowerCase())};
+    resistSP3(row,row.src); out.push(row);
   }
   return out;
 }
@@ -2524,6 +2538,23 @@ function paceFix(v){
   return {doc,changed};
 }
 
+// Dec 12, 2026: resisted max efforts (25s and under) count as SP3, for practices saved before
+function resistFix(v){
+  const doc=JSON.parse(JSON.stringify(v)); doc.fixes=Object.assign({},doc.fixes,{resist1:new Date().toISOString()});
+  if(!Array.isArray(doc.sets)||!doc.sets.length) return {doc,changed:false};
+  const f=doc.setsUnit==="m"?M2Y:1; let changed=false;
+  for(const x of doc.sets){
+    const from=x.zone, src=String(x.src||"");
+    // DragSox written as one word wasn't read as resistance before
+    if(!x.resist&&RESIST_RX.test(src.toLowerCase())){ x.resist=true; doc.resist=(+doc.resist||0)+num(x.reps)*num(x.dist)*f; changed=true; }
+    if(!FAST_RX.test(src.toLowerCase())||!resistSP3(x,src)) continue;
+    const y=num(x.reps)*num(x.dist)*f; doc.zones=doc.zones||{};
+    doc.zones[from]=Math.max(0,(+doc.zones[from]||0)-y); doc.zones.SP3=(+doc.zones.SP3||0)+y; changed=true;
+  }
+  if(changed&&doc.entered){ const g=doc.entered.unit==="m"?1/M2Y:1; if(doc.entered.zones){ doc.entered.zones={}; Object.keys(doc.zones||{}).forEach(z=>doc.entered.zones[z]=Math.round(doc.zones[z]*g*10)/10); } if(doc.resist!=null) doc.entered.resist=Math.round(doc.resist*g*10)/10; }
+  return {doc,changed};
+}
+
 /* ---------- tabs ---------- */
 function setTab(t){
   tab=t;
@@ -2573,16 +2604,17 @@ try{ const t=localStorage.getItem("surge-log-tab"); if(t&&t!=="log") setTab(t); 
     const old=snap.docs.filter(d=>{ const v=d.data(); return v&&v.units!=="yd"; });
     if(old.length&&canWrite&&!converting){ converting=true; try{ for(const d of old) await db.collection("practices").doc(d.id).set(inYards(d.data())); }catch(e){} converting=false; return; }
     // older practices: bring pull and arms only up to today's rules, once each
-    const fix=snap.docs.map(d=>({id:d.id,v:d.data()})).filter(x=>x.v&&x.v.units==="yd"&&!(x.v.fixes&&x.v.fixes.pull1&&x.v.fixes.kpfast1&&x.v.fixes.rules2&&x.v.fixes.pace1));
-    if(fix.length&&canWrite&&!converting){ converting=true; let n=0, m=0, q=0;
+    const fix=snap.docs.map(d=>({id:d.id,v:d.data()})).filter(x=>x.v&&x.v.units==="yd"&&!(x.v.fixes&&x.v.fixes.pull1&&x.v.fixes.kpfast1&&x.v.fixes.rules2&&x.v.fixes.pace1&&x.v.fixes.resist1));
+    if(fix.length&&canWrite&&!converting){ converting=true; let n=0, m=0, q=0, r3=0;
       try{ for(const x of fix){ let d=x.v;
         if(!(d.fixes&&d.fixes.pull1)){ const r=pullFix(d); if(r.changed) n++; d=r.doc; }
         if(!(d.fixes&&d.fixes.kpfast1)){ const r=kpFastFix(d); if(r.changed) m++; d=r.doc; }
         if(!(d.fixes&&d.fixes.rules2)){ const r=rules2Fix(d); if(r.changed) q++; d=r.doc; }
         if(!(d.fixes&&d.fixes.pace1)){ const r=paceFix(d); if(r.changed) q++; d=r.doc; }
+        if(!(d.fixes&&d.fixes.resist1)){ const r=resistFix(d); if(r.changed) r3++; d=r.doc; }
         await db.collection("practices").doc(x.id).set(d); } }catch(e){}
       converting=false;
-      const msg=[n?n+" for paddle work as Pull":"",m?m+" for fast kick and pull zones":"",q?q+" for Ev 2nd, Des, Bld, SP1, pace notes and fast 100s":""].filter(Boolean);
+      const msg=[n?n+" for paddle work as Pull":"",m?m+" for fast kick and pull zones":"",q?q+" for Ev 2nd, Des, Bld, SP1, pace notes and fast 100s":"",r3?r3+" for resisted efforts as SP3":""].filter(Boolean);
       if(msg.length) toast("Older practices updated: "+msg.join(", "));
     }
   });
